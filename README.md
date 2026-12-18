@@ -111,6 +111,13 @@ Paginated `data`: `{data, meta: {total, page, pageSize}}`
 `RateLimitError`, `TimeoutError`, `DatabaseError`, `InternalServerError`,
 `MethodNotAllowedError`.
 
+Invalid input never reaches the database. Wrong JSON types, unknown fields, null
+characters, blank or over-long text, and a bad `page`, `pageSize`, `status`, or
+`priority` are `422`. Syntactically broken JSON is `400`, a non-JSON content
+type is `415`, a body over 1 MiB is `413`, and an unknown or malformed task id
+is `404`. In `PATCH`, an omitted field is unchanged and `description: null`
+clears it. Timestamps are UTC.
+
 Health and metrics responses are deliberately **not** enveloped — orchestrators
 and scrapers parse them directly.
 
@@ -186,6 +193,7 @@ boot on a bad value — all problems are reported at once, not one per restart.
 | `OPENAPI_SERVER_URL` | `http://localhost:3000` | the public base URL |
 | `LOG_LEVEL` / `LOG_JSON` | `info` / `false` | `info` / `true` |
 | `THROTTLE_LIMIT` / `THROTTLE_TTL` | `100` / `60` | tune to real traffic |
+| `TRUST_PROXY_HOPS` | `0` | `1` behind the bundled nginx; the number of proxies in front of the app |
 | `REDIS_PASSWORD` | empty | required |
 | `OTEL_ENABLED` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `false` / local collector | `true` / the environment's collector |
 
@@ -204,8 +212,8 @@ both versions.
 - Structured JSON logs via `log/slog`; `LOG_LEVEL` controls verbosity and
   `LOG_JSON=false` gives readable local output. Request events include trace and
   span IDs when tracing is active, and omit query strings and client IPs.
-- `X-Request-ID` round-trips: an inbound value is preserved, otherwise one is
-  generated. It appears in every log line and in `meta.requestId`.
+- `X-Request-ID` round-trips: an inbound value that matches
+  `^[A-Za-z0-9._-]{1,128}$` is preserved, otherwise one is generated. It appears in every log line and in `meta.requestId`.
 - Prometheus at `/metrics`: `http_requests_total`,
   `http_request_duration_seconds` (explicit buckets, so p95/p99 work),
   `http_requests_in_flight`, plus Go and process collectors. The `route` label
@@ -227,8 +235,15 @@ both versions.
   wildcard; unlisted origins receive no CORS headers at all.
 - Rate limiting is Redis-backed (fixed window per client IP) with
   `X-RateLimit-*` and `Retry-After` headers. Health, metrics, and docs are
-  exempt so scrapes keep working under load. A limiter outage fails **open** and
-  is logged — a Redis blip must not take the API down.
+  exempt so scrapes keep working under load. With `TRUST_PROXY_HOPS=0` the key
+  is the socket address and `X-Forwarded-For` is ignored. With `N`, the Nth
+  entry from the right is used (1 is the entry nginx appended); a shorter chain
+  or an invalid entry falls back to the socket address.
+- Redis outage: Redis calls time out after `REDIS_TIMEOUT` (1s). Rate limiting
+  fails **open** with a warning in the log, so the API keeps working, and
+  `/health/ready` returns 503. Database outage: connections give up after
+  `DATABASE_CONN_TIMEOUT` (3s), requests fail with an enveloped 500, and
+  readiness returns 503. Both dependencies are picked up again on their own.
 - Request timeouts propagate through the request context, so database queries
   unwind with the request instead of outliving it.
 - Errors never expose stack traces, SQL, driver text, or connection strings;

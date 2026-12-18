@@ -67,6 +67,12 @@ func run() error {
 		Addr:     cfg.Redis.Addr(),
 		Password: cfg.Redis.Password,
 		DB:       cfg.Redis.DB,
+		// Short timeouts and one retry: with Redis down, requests must fail
+		// open in about a second instead of queueing behind dial attempts.
+		DialTimeout:  cfg.Redis.Timeout,
+		ReadTimeout:  cfg.Redis.Timeout,
+		WriteTimeout: cfg.Redis.Timeout,
+		MaxRetries:   1,
 	})
 	defer func() {
 		if err := rdb.Close(); err != nil {

@@ -89,8 +89,8 @@ func (r *memoryRepository) Update(_ context.Context, id string, input tasks.Upda
 	if input.Title != nil {
 		task.Title = *input.Title
 	}
-	if input.Description != nil {
-		task.Description = input.Description
+	if input.Description.Set {
+		task.Description = input.Description.Value
 	}
 	if input.Status != nil {
 		task.Status = *input.Status

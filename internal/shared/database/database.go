@@ -4,6 +4,8 @@ package database
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strconv"
 	"time"
 
 	"gorm.io/driver/postgres"
@@ -16,7 +18,7 @@ import (
 // Connect builds a GORM PostgreSQL connection, configures its shared pool, and
 // verifies reachability before returning.
 func Connect(ctx context.Context, cfg config.Config) (*gorm.DB, error) {
-	db, err := gorm.Open(postgres.Open(cfg.Database.URL), &gorm.Config{
+	db, err := gorm.Open(postgres.Open(withConnectTimeout(cfg.Database.URL, cfg.Database.ConnTimeout)), &gorm.Config{
 		DisableAutomaticPing: true,
 		// Application logging is structured; GORM's console logger would bypass
 		// that boundary. Repository methods wrap errors with operation context.
@@ -44,6 +46,23 @@ func Connect(ctx context.Context, cfg config.Config) (*gorm.DB, error) {
 	}
 
 	return db, nil
+}
+
+// withConnectTimeout bounds every new connection the pool dials, not just the
+// first one. Without it a database outage holds each request until the request
+// deadline. An explicit connect_timeout in the URL wins.
+func withConnectTimeout(rawURL string, timeout time.Duration) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	query := u.Query()
+	if query.Has("connect_timeout") {
+		return rawURL
+	}
+	query.Set("connect_timeout", strconv.Itoa(max(int(timeout.Seconds()), 1)))
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 // Close releases the shared SQL connection pool.
