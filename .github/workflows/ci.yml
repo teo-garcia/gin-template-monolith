@@ -83,7 +83,8 @@ jobs:
 
       - name: Start conformance server
         env:
-          APP_ENV: test
+          APP_ENV: production
+          CORS_ORIGIN: http://localhost:3000
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/gin_monolith_test?sslmode=disable
           DOCS_ENABLED: "true"
           LOG_JSON: "true"
@@ -92,15 +93,20 @@ jobs:
           PORT: "43118"
           REDIS_HOST: localhost
           REDIS_PORT: "6379"
-          THROTTLE_LIMIT: "1000"
+          THROTTLE_LIMIT: "200"
+          TRUST_PROXY_HOPS: "1"
         run: |
           ./bin/api > "$RUNNER_TEMP/backend-conformance.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/backend-conformance.pid"
 
       - name: Shared backend conformance
-        uses: teo-garcia/templates/conformance/backend@da8df26c4c9a9f0299d227be6164898301e1888f
+        uses: teo-garcia/templates/conformance/backend@bca45ae1d244010bdc51f41dc81602d10c930f7b
         with:
           base_url: http://127.0.0.1:43118
+          cors_origin: http://localhost:3000
+          trusted_proxy: "true"
+          postgres_container: ${{ job.services.postgres.id }}
+          redis_container: ${{ job.services.redis.id }}
 
       - name: Upload conformance log
         if: failure()

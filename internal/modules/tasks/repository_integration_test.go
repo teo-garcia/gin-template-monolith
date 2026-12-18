@@ -104,6 +104,16 @@ func TestGORMRepositoryLifecycle(t *testing.T) {
 		t.Fatalf("partial update lost description: %+v", updated.Description)
 	}
 
+	cleared, err := repository.Update(ctx, high.ID, tasks.UpdateInput{
+		Description: tasks.OptionalString{Set: true},
+	})
+	if err != nil {
+		t.Fatalf("clear description: %v", err)
+	}
+	if cleared.Description != nil || cleared.CreatedAt.Location() != time.UTC {
+		t.Fatalf("description null must clear the column and times must be UTC: %+v", cleared)
+	}
+
 	if err := repository.SoftDelete(ctx, high.ID); err != nil {
 		t.Fatalf("soft delete task: %v", err)
 	}

@@ -122,7 +122,7 @@ func TestPaginationContract(t *testing.T) {
 		tasks.Task{ID: "b", Title: "B", Status: tasks.StatusCompleted},
 	)
 
-	rec := do(t, handler, http.MethodGet, "/api/v1/tasks?page=2&pageSize=250", "")
+	rec := do(t, handler, http.MethodGet, "/api/v1/tasks?page=2&pageSize=1", "")
 
 	data, ok := decode(t, rec)["data"].(map[string]any)
 	if !ok {
@@ -136,12 +136,112 @@ func TestPaginationContract(t *testing.T) {
 	if meta["page"] != float64(2) {
 		t.Errorf("meta.page = %v, want 2", meta["page"])
 	}
-	// pageSize must be capped at the maximum, not echoed back.
-	if meta["pageSize"] != float64(tasks.MaxPageSize) {
-		t.Errorf("meta.pageSize = %v, want it capped at %d", meta["pageSize"], tasks.MaxPageSize)
+	if meta["pageSize"] != float64(1) {
+		t.Errorf("meta.pageSize = %v, want 1", meta["pageSize"])
 	}
 	if _, ok := meta["total"]; !ok {
 		t.Error("meta.total is missing")
+	}
+}
+
+func TestInvalidQueriesAreUnprocessable(t *testing.T) {
+	t.Parallel()
+
+	handler := newTestServer(t)
+	for _, query := range []string{
+		"page=0", "page=-1", "page=abc", "pageSize=0", "pageSize=101", "pageSize=100000",
+		"status=nope", "priority=abc", "priority=99",
+	} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+			rec := do(t, handler, http.MethodGet, "/api/v1/tasks?"+query, "")
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422: %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestInvalidBodiesMapToTheRightStatus(t *testing.T) {
+	t.Parallel()
+
+	handler := newTestServer(t, tasks.Task{ID: "t1", Title: "Existing", Status: tasks.StatusPending})
+	cases := []struct {
+		name        string
+		method      string
+		path        string
+		body        string
+		contentType string
+		want        int
+	}{
+		{"numeric title", http.MethodPost, "/api/v1/tasks", `{"title":123}`, "application/json", 422},
+		{"array body", http.MethodPost, "/api/v1/tasks", `[1]`, "application/json", 422},
+		{"unknown field", http.MethodPost, "/api/v1/tasks", `{"title":"a","extra":1}`, "application/json", 422},
+		{"null character", http.MethodPost, "/api/v1/tasks", `{"title":"a\u0000b"}`, "application/json", 422},
+		{"null title", http.MethodPost, "/api/v1/tasks", `{"title":null}`, "application/json", 422},
+		{"title over 255", http.MethodPost, "/api/v1/tasks", `{"title":"` + strings.Repeat("x", 256) + `"}`, "application/json", 422},
+		{"blank title on patch", http.MethodPatch, "/api/v1/tasks/t1", `{"title":"   "}`, "application/json", 422},
+		{"blank title", http.MethodPost, "/api/v1/tasks", `{"title":"  "}`, "application/json", 422},
+		{"long description", http.MethodPost, "/api/v1/tasks", `{"title":"a","description":"` + strings.Repeat("x", 2001) + `"}`, "application/json", 422},
+		{"unknown status", http.MethodPost, "/api/v1/tasks", `{"title":"a","status":"nope"}`, "application/json", 422},
+		{"wrong type on patch", http.MethodPatch, "/api/v1/tasks/t1", `{"description":5}`, "application/json", 422},
+		{"patch null character", http.MethodPatch, "/api/v1/tasks/t1", `{"description":"a\u0000"}`, "application/json", 422},
+		{"broken json", http.MethodPost, "/api/v1/tasks", `{"title":`, "application/json", 400},
+		{"trailing value", http.MethodPost, "/api/v1/tasks", `{"title":"a"} {}`, "application/json", 400},
+		{"empty body", http.MethodPost, "/api/v1/tasks", ``, "application/json", 400},
+		{"plain text", http.MethodPost, "/api/v1/tasks", `title=a`, "text/plain", 415},
+		{"huge body", http.MethodPost, "/api/v1/tasks", `{"title":"` + strings.Repeat("x", 2<<20) + `"}`, "application/json", 413},
+		{"null byte id", http.MethodGet, "/api/v1/tasks/a%00b", ``, "", 404},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %.200s", rec.Code, tc.want, rec.Body)
+			}
+			body := decode(t, rec)
+			if body["success"] != false || body["statusCode"] != float64(tc.want) {
+				t.Errorf("body is not the error envelope for %d: %.200s", tc.want, rec.Body)
+			}
+		})
+	}
+}
+
+func TestTitleAcceptsUpTo255Characters(t *testing.T) {
+	t.Parallel()
+
+	rec := do(t, newTestServer(t), http.MethodPost, "/api/v1/tasks", `{"title":"`+strings.Repeat("x", 255)+`"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %.200s", rec.Code, rec.Body)
+	}
+}
+
+func TestPatchDescriptionNullClearsAndOmissionKeeps(t *testing.T) {
+	t.Parallel()
+
+	handler := newTestServer(t)
+	created := decode(t, do(t, handler, http.MethodPost, "/api/v1/tasks",
+		`{"title":"T","description":"kept","priority":3}`))["data"].(map[string]any)
+	path := "/api/v1/tasks/" + created["id"].(string)
+
+	kept := decode(t, do(t, handler, http.MethodPatch, path, `{"title":"Renamed"}`))["data"].(map[string]any)
+	if kept["description"] != "kept" {
+		t.Errorf("description = %v, want it unchanged when omitted", kept["description"])
+	}
+
+	rec := do(t, handler, http.MethodPatch, path, `{"description":null}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 for description null: %s", rec.Code, rec.Body)
+	}
+	read := decode(t, do(t, handler, http.MethodGet, path, ""))["data"].(map[string]any)
+	if value, present := read["description"]; !present || value != nil {
+		t.Errorf("description = %v (present=%v), want an explicit null", value, present)
 	}
 }
 
@@ -644,4 +744,32 @@ type brokenLimiter struct{}
 
 func (brokenLimiter) Allow(context.Context, string, int, time.Duration) (int, time.Time, error) {
 	return 0, time.Time{}, context.DeadlineExceeded
+}
+
+func TestInboundRequestIDIsValidated(t *testing.T) {
+	t.Parallel()
+
+	handler := newTestServer(t)
+	cases := map[string]bool{
+		"trace-1.a_b":            true,
+		strings.Repeat("a", 128): true,
+		"bad id <script>":        false,
+		strings.Repeat("a", 129): false,
+		"line\nbreak":            false,
+		"café":                   false,
+	}
+	for id, keep := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/health/live", http.NoBody)
+		req.Header.Set(middleware.RequestIDHeader, id)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		got := rec.Header().Get(middleware.RequestIDHeader)
+		if keep && got != id {
+			t.Errorf("request id %q was replaced by %q", id, got)
+		}
+		if !keep && (got == id || got == "") {
+			t.Errorf("request id %q must be replaced, got %q", id, got)
+		}
+	}
 }

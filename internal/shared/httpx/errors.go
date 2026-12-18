@@ -9,16 +9,18 @@ import (
 // Error names are the stable, machine-readable `error` field values. Clients
 // branch on these, so they must not change when an internal type is renamed.
 const (
-	ErrValidation     = "ValidationError"
-	ErrBadRequest     = "BadRequestError"
-	ErrUnauthorized   = "UnauthorizedError"
-	ErrForbidden      = "ForbiddenError"
-	ErrNotFound       = "NotFoundError"
-	ErrConflict       = "ConflictError"
-	ErrRateLimit      = "RateLimitError"
-	ErrTimeout        = "TimeoutError"
-	ErrDatabase       = "DatabaseError"
-	ErrInternalServer = "InternalServerError"
+	ErrValidation       = "ValidationError"
+	ErrBadRequest       = "BadRequestError"
+	ErrUnauthorized     = "UnauthorizedError"
+	ErrForbidden        = "ForbiddenError"
+	ErrNotFound         = "NotFoundError"
+	ErrPayloadTooBig    = "PayloadTooLargeError"
+	ErrUnsupportedMedia = "UnsupportedMediaTypeError"
+	ErrConflict         = "ConflictError"
+	ErrRateLimit        = "RateLimitError"
+	ErrTimeout          = "TimeoutError"
+	ErrDatabase         = "DatabaseError"
+	ErrInternalServer   = "InternalServerError"
 )
 
 // APIError is a domain or application failure that maps cleanly onto a status
@@ -68,6 +70,18 @@ func NewValidationError(message string, fields map[string]string) *APIError {
 // NewBadRequestError reports a malformed request.
 func NewBadRequestError(message string) *APIError {
 	return &APIError{StatusCode: http.StatusBadRequest, Name: ErrBadRequest, Message: message}
+}
+
+// NewPayloadTooLargeError reports a body over the size limit.
+func NewPayloadTooLargeError(message string) *APIError {
+	return &APIError{StatusCode: http.StatusRequestEntityTooLarge, Name: ErrPayloadTooBig, Message: message}
+}
+
+// NewUnsupportedMediaTypeError reports a body in a format the API does not read.
+func NewUnsupportedMediaTypeError(message string) *APIError {
+	return &APIError{
+		StatusCode: http.StatusUnsupportedMediaType, Name: ErrUnsupportedMedia, Message: message,
+	}
 }
 
 // NewNotFoundError reports a missing resource.

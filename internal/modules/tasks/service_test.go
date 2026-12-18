@@ -76,8 +76,8 @@ func (r *fakeRepository) Update(_ context.Context, id string, input tasks.Update
 	if input.Title != nil {
 		t.Title = *input.Title
 	}
-	if input.Description != nil {
-		t.Description = input.Description
+	if input.Description.Set {
+		t.Description = input.Description.Value
 	}
 	if input.Status != nil {
 		t.Status = *input.Status

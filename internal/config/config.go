@@ -39,6 +39,10 @@ type App struct {
 	RequestTimeout  time.Duration `env:"REQUEST_TIMEOUT"  envDefault:"30s"`
 	DocsEnabled     bool          `env:"DOCS_ENABLED"     envDefault:"true"`
 	OpenAPIServer   string        `env:"OPENAPI_SERVER_URL" envDefault:"http://localhost:3000"`
+	// TrustProxyHops is how many reverse proxies sit in front of the service.
+	// 0 keys rate limits on the socket peer and ignores X-Forwarded-For; N
+	// trusts the Nth entry from the right of X-Forwarded-For.
+	TrustProxyHops int `env:"TRUST_PROXY_HOPS" envDefault:"0"`
 }
 
 // Database holds Postgres connection and pool settings.
@@ -47,7 +51,7 @@ type Database struct {
 	PoolMax     int32         `env:"DATABASE_POOL_MAX"      envDefault:"10"`
 	PoolMin     int32         `env:"DATABASE_POOL_MIN"      envDefault:"0"`
 	MaxLifetime time.Duration `env:"DATABASE_MAX_LIFETIME"  envDefault:"1h"`
-	ConnTimeout time.Duration `env:"DATABASE_CONN_TIMEOUT"  envDefault:"5s"`
+	ConnTimeout time.Duration `env:"DATABASE_CONN_TIMEOUT"  envDefault:"3s"`
 }
 
 // Redis holds cache and rate-limit backend settings.
@@ -57,6 +61,9 @@ type Redis struct {
 	Password string        `env:"REDIS_PASSWORD" envDefault:""`
 	DB       int           `env:"REDIS_DB"       envDefault:"0"`
 	TTL      time.Duration `env:"REDIS_TTL"      envDefault:"3600s"`
+	// Timeout bounds dialing, reads, and writes so a Redis outage costs a
+	// request about a second, not the full request deadline.
+	Timeout time.Duration `env:"REDIS_TIMEOUT" envDefault:"1s"`
 }
 
 // Addr renders the host:port the Redis client dials.
@@ -139,6 +146,15 @@ func (c Config) Validate() error {
 	}
 	if !strings.HasPrefix(c.App.APIPrefix, "/") {
 		problems = append(problems, fmt.Errorf("API_PREFIX %q must start with /", c.App.APIPrefix))
+	}
+	if c.App.TrustProxyHops < 0 {
+		problems = append(problems, fmt.Errorf("TRUST_PROXY_HOPS %d must not be negative", c.App.TrustProxyHops))
+	}
+	if c.Redis.Timeout <= 0 {
+		problems = append(problems, errors.New("REDIS_TIMEOUT must be positive"))
+	}
+	if c.Database.ConnTimeout <= 0 {
+		problems = append(problems, errors.New("DATABASE_CONN_TIMEOUT must be positive"))
 	}
 	if c.App.ShutdownTimeout <= 0 {
 		problems = append(problems, errors.New("SHUTDOWN_TIMEOUT must be positive"))

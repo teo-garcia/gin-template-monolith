@@ -65,8 +65,8 @@ func (r taskRecord) task() Task {
 		Description: r.Description,
 		Status:      r.Status,
 		Priority:    r.Priority,
-		CreatedAt:   r.CreatedAt,
-		UpdatedAt:   r.UpdatedAt,
+		CreatedAt:   r.CreatedAt.UTC(),
+		UpdatedAt:   r.UpdatedAt.UTC(),
 		DeletedAt:   deletedAt,
 	}
 }
@@ -153,8 +153,9 @@ func (r *GORMRepository) Update(ctx context.Context, id string, input UpdateInpu
 	if input.Title != nil {
 		updates["title"] = *input.Title
 	}
-	if input.Description != nil {
-		updates["description"] = *input.Description
+	if input.Description.Set {
+		// A nil Value stores NULL: that is how a client clears the field.
+		updates["description"] = input.Description.Value
 	}
 	if input.Status != nil {
 		updates["status"] = *input.Status

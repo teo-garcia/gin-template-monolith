@@ -3,7 +3,9 @@ package middleware
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,8 +69,9 @@ func (l *RedisLimiter) Allow(
 // tests. It is per-process, so it does not enforce a global limit across
 // replicas — that is why Redis is the default in every deployed environment.
 type MemoryLimiter struct {
-	mu      sync.Mutex
-	windows map[string]*memWindow
+	mu        sync.Mutex
+	windows   map[string]*memWindow
+	nextSweep time.Time
 }
 
 type memWindow struct {
@@ -96,14 +99,15 @@ func (l *MemoryLimiter) Allow(
 	}
 	w.count++
 
-	// Opportunistically drop expired windows so a long-lived process does not
-	// accumulate one map entry per client IP forever.
-	if len(l.windows) > 1024 {
+	// Drop idle clients once per window so the map holds only clients seen
+	// within the last window, however many distinct IPs have come and gone.
+	if now.After(l.nextSweep) {
 		for k, v := range l.windows {
 			if now.After(v.expires) {
 				delete(l.windows, k)
 			}
 		}
+		l.nextSweep = now.Add(window)
 	}
 
 	return w.count, w.expires, nil
@@ -115,6 +119,7 @@ func (l *MemoryLimiter) Allow(
 // outage must not take the whole API down, and the failure is logged so the
 // degradation is visible.
 func Throttle(limiter Limiter, cfg config.Config, logger *slog.Logger) gin.HandlerFunc {
+	hops := cfg.App.TrustProxyHops
 	limit := cfg.Throttle.Limit
 	window := cfg.Throttle.Window()
 
@@ -124,7 +129,7 @@ func Throttle(limiter Limiter, cfg config.Config, logger *slog.Logger) gin.Handl
 			return
 		}
 
-		key := "throttle:" + c.ClientIP()
+		key := "throttle:" + clientAddress(c.Request, hops)
 		count, reset, err := limiter.Allow(c.Request.Context(), key, limit, window)
 		if err != nil {
 			logger.WarnContext(c.Request.Context(), "rate limiter unavailable, allowing request",
@@ -151,6 +156,39 @@ func Throttle(limiter Limiter, cfg config.Config, logger *slog.Logger) gin.Handl
 
 		c.Next()
 	}
+}
+
+// clientAddress returns the address a request is rate limited under.
+//
+// With no trusted proxy it is the socket peer, and X-Forwarded-For is ignored:
+// any client can send that header. With hops proxies in front, the proxy
+// nearest us appended the real peer as the last entry, so the entry hops from
+// the right is the client. Entries further left are client-supplied and are
+// never read. If the chain is shorter than hops, or the entry is not an IP, the
+// socket peer is used.
+func clientAddress(r *http.Request, hops int) string {
+	peer := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(peer); err == nil {
+		peer = host
+	}
+	if hops < 1 {
+		return peer
+	}
+
+	var chain []string
+	for _, line := range r.Header.Values("X-Forwarded-For") {
+		for entry := range strings.SplitSeq(line, ",") {
+			chain = append(chain, strings.TrimSpace(entry))
+		}
+	}
+	if hops > len(chain) {
+		return peer
+	}
+	addr, err := netip.ParseAddr(chain[len(chain)-hops])
+	if err != nil {
+		return peer
+	}
+	return addr.String()
 }
 
 func isThrottleExempt(path string) bool {

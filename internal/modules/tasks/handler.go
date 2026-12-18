@@ -1,10 +1,19 @@
 package tasks
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"math"
+	"mime"
+	"net/http"
+	"reflect"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	"github.com/go-playground/validator/v10"
 
 	"github.com/teo-garcia/gin-template-monolith/internal/shared/httpx"
@@ -36,10 +45,17 @@ func (h *Handler) Register(group *gin.RouterGroup) {
 
 // List handles GET /api/v1/tasks.
 func (h *Handler) List(c *gin.Context) {
-	filter := ListFilter{
-		Page:     queryInt(c, "page", DefaultPage),
-		PageSize: queryInt(c, "pageSize", DefaultPageSize),
+	page, err := queryInt(c, "page", DefaultPage, 1, math.MaxInt32)
+	if err != nil {
+		_ = c.Error(err)
+		return
 	}
+	pageSize, err := queryInt(c, "pageSize", DefaultPageSize, 1, MaxPageSize)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	filter := ListFilter{Page: page, PageSize: pageSize}
 	if raw := c.Query("status"); raw != "" {
 		status := Status(raw)
 		filter.Status = &status
@@ -85,8 +101,8 @@ func (h *Handler) Get(c *gin.Context) {
 // Create handles POST /api/v1/tasks.
 func (h *Handler) Create(c *gin.Context) {
 	var input CreateInput
-	if err := c.ShouldBindJSON(&input); err != nil {
-		_ = c.Error(bindingError(err))
+	if err := decodeBody(c, &input); err != nil {
+		_ = c.Error(err)
 		return
 	}
 
@@ -101,8 +117,8 @@ func (h *Handler) Create(c *gin.Context) {
 // Update handles PATCH /api/v1/tasks/:id.
 func (h *Handler) Update(c *gin.Context) {
 	var input UpdateInput
-	if err := c.ShouldBindJSON(&input); err != nil {
-		_ = c.Error(bindingError(err))
+	if err := decodeBody(c, &input); err != nil {
+		_ = c.Error(err)
 		return
 	}
 
@@ -123,26 +139,110 @@ func (h *Handler) Delete(c *gin.Context) {
 	httpx.NoContent(c)
 }
 
-// queryInt reads an integer query parameter, falling back to a default.
+// maxBodyBytes caps a request body. A task is a few hundred bytes; anything
+// near a megabyte is a mistake or an attack.
+const maxBodyBytes = 1 << 20
+
+// queryInt reads an integer query parameter within [minimum, maximum].
 //
-// Unparseable pagination is treated as absent rather than as an error: it is a
-// hint about which slice of results to return, not domain input.
-func queryInt(c *gin.Context, name string, fallback int) int {
+// An absent parameter yields the fallback. A malformed or out-of-range one is
+// a 422: silently substituting a default hides client bugs.
+func queryInt(c *gin.Context, name string, fallback, minimum, maximum int) (int, error) {
 	raw := c.Query(name)
 	if raw == "" {
-		return fallback
+		return fallback, nil
 	}
 	value, err := strconv.Atoi(raw)
-	if err != nil {
-		return fallback
+	if err != nil || value < minimum || value > maximum {
+		return 0, httpx.NewValidationError("Invalid query parameters", map[string]string{
+			name: fmt.Sprintf("must be an integer between %d and %d", minimum, maximum),
+		})
 	}
-	return value
+	return value, nil
 }
 
-// bindingError turns a Gin binding failure into a field-level validation error.
+// decodeBody reads one JSON object from the request into target and validates
+// it against the struct's binding tags.
 //
-// Malformed JSON is a 400 (the request itself is broken); a well-formed body
-// that violates a rule is a 422 with per-field detail.
+// Failure modes map to distinct statuses: a body that is not JSON at all is a
+// 415, JSON that is syntactically broken is a 400, and well-formed JSON of the
+// wrong shape (wrong types, unknown fields, rule violations) is a 422.
+func decodeBody(c *gin.Context, target any) error {
+	if mediaType, _, err := mime.ParseMediaType(c.ContentType()); err != nil || mediaType != "application/json" {
+		return httpx.NewUnsupportedMediaTypeError("Content-Type must be application/json")
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(target); err != nil {
+		return decodeError(err)
+	}
+	// A second value after the object ("{} {}") is not a valid body either.
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return httpx.NewBadRequestError("Malformed request body")
+	}
+
+	if err := binding.Validator.ValidateStruct(target); err != nil {
+		return bindingError(err)
+	}
+	return nil
+}
+
+// decodeError classifies a JSON decoding failure.
+func decodeError(err error) error {
+	var (
+		syntaxErr   *json.SyntaxError
+		typeErr     *json.UnmarshalTypeError
+		tooLargeErr *http.MaxBytesError
+	)
+	switch {
+	case errors.As(err, &tooLargeErr):
+		return httpx.NewPayloadTooLargeError("Request body is too large")
+	case errors.As(err, &typeErr):
+		field := typeErr.Field
+		if field == "" {
+			field = "body"
+		}
+		return httpx.NewValidationError("Validation failed", map[string]string{
+			field: "must be of type " + jsonTypeName(typeErr.Type),
+		})
+	case errors.As(err, &syntaxErr), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return httpx.NewBadRequestError("Malformed request body")
+	}
+	if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		return httpx.NewValidationError("Validation failed", map[string]string{
+			strings.Trim(field, `"`): "is not an allowed field",
+		})
+	}
+	return httpx.NewBadRequestError("Malformed request body")
+}
+
+// jsonTypeName names the expected JSON type for a Go type in error messages.
+func jsonTypeName(t reflect.Type) string {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil {
+		return "a different type"
+	}
+	switch t.Kind() { //nolint:exhaustive // every other kind reads as "an object"
+	case reflect.String:
+		return "string"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "integer"
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Slice, reflect.Array:
+		return "array"
+	default:
+		return "object"
+	}
+}
+
+// bindingError turns a validator failure into a field-level validation error.
 func bindingError(err error) error {
 	var validationErrs validator.ValidationErrors
 	if errors.As(err, &validationErrs) {

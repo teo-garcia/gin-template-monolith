@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -49,8 +50,8 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]Task, int, err
 
 // Get returns a single task.
 func (s *Service) Get(ctx context.Context, id string) (Task, error) {
-	if strings.TrimSpace(id) == "" {
-		return Task{}, httpx.NewBadRequestError("Task id is required")
+	if !plausibleID(id) {
+		return Task{}, httpx.NewNotFoundError("Task not found")
 	}
 
 	task, err := s.repo.GetByID(ctx, id)
@@ -70,6 +71,15 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (Task, error) {
 		return Task{}, httpx.NewValidationError("Validation failed", map[string]string{
 			"title": "must not be blank",
 		})
+	}
+
+	if err := validateText("title", title, MaxTitleLength); err != nil {
+		return Task{}, err
+	}
+	if input.Description != nil {
+		if err := validateText("description", *input.Description, MaxDescriptionLength); err != nil {
+			return Task{}, err
+		}
 	}
 
 	status := StatusPending
@@ -121,12 +131,23 @@ func (s *Service) Update(ctx context.Context, id string, input UpdateInput) (Tas
 				"title": "must not be blank",
 			})
 		}
+		if err := validateText("title", trimmed, MaxTitleLength); err != nil {
+			return Task{}, err
+		}
 		input.Title = &trimmed
 	}
-	if input.Description != nil {
-		input.Description = trimOptional(input.Description)
+	if input.Description.Set {
+		if input.Description.Value != nil {
+			if err := validateText("description", *input.Description.Value, MaxDescriptionLength); err != nil {
+				return Task{}, err
+			}
+		}
+		input.Description.Value = trimOptional(input.Description.Value)
 	}
 
+	if !plausibleID(id) {
+		return Task{}, httpx.NewNotFoundError("Task not found")
+	}
 	updated, err := s.repo.Update(ctx, id, input)
 	if errors.Is(err, ErrNotFound) {
 		return Task{}, httpx.NewNotFoundError("Task " + id + " not found")
@@ -139,6 +160,9 @@ func (s *Service) Update(ctx context.Context, id string, input UpdateInput) (Tas
 
 // Delete soft-deletes a task.
 func (s *Service) Delete(ctx context.Context, id string) error {
+	if !plausibleID(id) {
+		return httpx.NewNotFoundError("Task not found")
+	}
 	err := s.repo.SoftDelete(ctx, id)
 	if errors.Is(err, ErrNotFound) {
 		return httpx.NewNotFoundError("Task " + id + " not found")
@@ -147,6 +171,32 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return httpx.NewDatabaseError("Could not delete task").WithCause(err)
 	}
 	return nil
+}
+
+// MaxTitleLength is the longest accepted title, in characters.
+const MaxTitleLength = 255
+
+// validateText rejects text PostgreSQL cannot store (the null character) and
+// text over the length limit, so neither reaches the driver as a 500.
+func validateText(field, value string, maxLength int) error {
+	if strings.ContainsRune(value, 0) {
+		return httpx.NewValidationError("Validation failed", map[string]string{
+			field: "must not contain null characters",
+		})
+	}
+	if utf8.RuneCountInString(value) > maxLength {
+		return httpx.NewValidationError("Validation failed", map[string]string{
+			field: fmt.Sprintf("must be at most %d characters", maxLength),
+		})
+	}
+	return nil
+}
+
+// plausibleID reports whether id can name a task. Ids are short and never
+// contain the null character, which PostgreSQL rejects: such an id is simply a
+// task that does not exist.
+func plausibleID(id string) bool {
+	return id != "" && len(id) <= 64 && !strings.ContainsRune(id, 0)
 }
 
 func statusList() string {

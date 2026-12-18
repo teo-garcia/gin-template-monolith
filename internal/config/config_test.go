@@ -20,8 +20,9 @@ func valid() config.Config {
 	}
 	cfg.Database = config.Database{
 		URL: "postgres://user:pass@localhost:5432/db", PoolMax: 10, PoolMin: 0,
+		ConnTimeout: 3 * time.Second,
 	}
-	cfg.Redis = config.Redis{Host: "localhost", Port: 6379}
+	cfg.Redis = config.Redis{Host: "localhost", Port: 6379, Timeout: time.Second}
 	cfg.CORS = config.CORS{Enabled: true, Origins: []string{"http://localhost:3000"}}
 	cfg.Throttle = config.Throttle{TTL: 60, Limit: 100}
 	cfg.Log = config.Log{Level: "info", JSON: true}
@@ -53,6 +54,9 @@ func TestValidateRejectsBadValues(t *testing.T) {
 		"pool min above max":  {func(c *config.Config) { c.Database.PoolMin = 50 }, "DATABASE_POOL_MIN"},
 		"throttle ttl zero":   {func(c *config.Config) { c.Throttle.TTL = 0 }, "THROTTLE_TTL"},
 		"throttle limit zero": {func(c *config.Config) { c.Throttle.Limit = 0 }, "THROTTLE_LIMIT"},
+		"negative proxy hops": {func(c *config.Config) { c.App.TrustProxyHops = -1 }, "TRUST_PROXY_HOPS"},
+		"zero redis timeout":  {func(c *config.Config) { c.Redis.Timeout = 0 }, "REDIS_TIMEOUT"},
+		"zero db timeout":     {func(c *config.Config) { c.Database.ConnTimeout = 0 }, "DATABASE_CONN_TIMEOUT"},
 		"unknown log level":   {func(c *config.Config) { c.Log.Level = "trace" }, "LOG_LEVEL"},
 	}
 
