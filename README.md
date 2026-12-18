@@ -32,7 +32,7 @@ Part of the [@teo-garcia/templates](https://github.com/teo-garcia/templates) eco
 
 ## Requirements
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Docker and Docker Compose
 - PostgreSQL 18 + Redis (via Compose)
 
