@@ -73,6 +73,12 @@ jobs:
           APP_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/gin_monolith_test?sslmode=disable
 
+      - name: Coverage with Postgres
+        run: make coverage
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/gin_monolith_test?sslmode=disable
+
       - name: Upload coverage
         uses: actions/upload-artifact@v7
         if: always()

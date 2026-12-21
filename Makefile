@@ -80,11 +80,26 @@ test-integration: ## Run tests that need Postgres and Redis
 run-integration:
 	@$(RUN_WITH_ENV) go test -race -tags=integration ./...
 
-# gotest-cover applies the exclusions Go cannot express, then writes the text,
-# lcov, and html reporters the portfolio coverage contract requires.
-coverage: ## Run tests with coverage into coverage/ (text + lcov + html)
+# Each package's test binary writes its own copy of every block under
+# -coverpkg=./..., so the profile holds the same block many times. gotest-cover
+# sums raw blocks, which would inflate the denominator and report a fraction of
+# the real figure, so the duplicates are merged (counts summed) first.
+# TODO: drop the merge once gotest-config-shared merges duplicate blocks itself.
+#
+# The Postgres repository test is behind the integration build tag. Without
+# DATABASE_URL it is not compiled, so say so instead of silently reporting a
+# lower number.
+COVER_TAGS := $(if $(DATABASE_URL),-tags=integration,)
+
+# gotest-cover applies the exclusions Go cannot express (cmd mains, seed,
+# migrations, generated code, tests), then writes the text, lcov, and html
+# reporters the portfolio coverage contract requires.
+coverage: ## Run tests with coverage into coverage/ (set DATABASE_URL to include the Postgres tests)
 	@mkdir -p coverage
-	go test $(GOTEST_ARGS)
+	@[ -n "$(DATABASE_URL)" ] || echo "coverage: DATABASE_URL not set, Postgres repository tests are NOT included (repository.go counts as uncovered)"
+	go test $(COVER_TAGS) $(GOTEST_ARGS)
+	@awk 'NR==1 {print; next} {k=$$1" "$$2; if (!(k in c)) o[++n]=k; c[k]+=$$3} END {for (i=1;i<=n;i++) print o[i], c[o[i]]}' \
+		coverage/coverage.out > coverage/coverage.merged && mv coverage/coverage.merged coverage/coverage.out
 	go tool gotest-cover
 
 check: lint-check format-check test coverage ## Single CI gate: lint + format + test + coverage
