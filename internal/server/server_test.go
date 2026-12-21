@@ -293,9 +293,42 @@ func TestValidationErrorCarriesFieldDetail(t *testing.T) {
 	if !ok {
 		t.Fatal("errors is missing; validation failures must name the bad fields")
 	}
-	// The key must be the JSON name the client sent, not the Go struct field.
-	if _, ok := fields["title"]; !ok {
-		t.Errorf("errors = %v, want a lowercase `title` key", fields)
+	// The key must be the JSON name the client sent, not the Go struct field,
+	// and each field maps to a list of messages.
+	messages, ok := fields["title"].([]any)
+	if !ok || len(messages) == 0 {
+		t.Errorf("errors = %v, want a list of messages under the `title` key", fields)
+	}
+}
+
+func TestEveryValidationFailureUsesTheSameShape(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct{ method, path, body, field string }{
+		"query parameter": {http.MethodGet, "/api/v1/tasks?page=0", "", "page"},
+		"unknown field":   {http.MethodPost, "/api/v1/tasks", `{"title":"a","extra":1}`, "extra"},
+		"wrong type":      {http.MethodPost, "/api/v1/tasks", `{"title":1}`, "title"},
+		"not an object":   {http.MethodPost, "/api/v1/tasks", `[1]`, "body"},
+		"blank title":     {http.MethodPost, "/api/v1/tasks", `{"title":"  "}`, "title"},
+		"null on update":  {http.MethodPatch, "/api/v1/tasks/00000000-0000-4000-8000-000000000000", `{"title":null}`, "title"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := do(t, newTestServer(t), tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422\nbody: %s", rec.Code, rec.Body.String())
+			}
+			body := decode(t, rec)
+			fields, ok := body["errors"].(map[string]any)
+			if body["error"] != "ValidationError" || !ok || len(fields) != 1 {
+				t.Fatalf("body = %v, want ValidationError with one field", body)
+			}
+			if messages, ok := fields[tc.field].([]any); !ok || len(messages) == 0 {
+				t.Errorf("errors = %v, want a message list under %q", fields, tc.field)
+			}
+		})
 	}
 }
 
@@ -771,5 +804,35 @@ func TestInboundRequestIDIsValidated(t *testing.T) {
 		if !keep && (got == id || got == "") {
 			t.Errorf("request id %q must be replaced, got %q", id, got)
 		}
+	}
+}
+
+func TestOpenAPIDescribesTheClientContract(t *testing.T) {
+	t.Parallel()
+
+	rec := do(t, newTestServer(t), http.MethodGet, "/openapi.json", "")
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string                  `json:"required"`
+				Properties map[string]map[string]any `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("openapi.json is not JSON: %v", err)
+	}
+
+	task := doc.Components.Schemas["Task"]
+	if len(task.Properties) != 7 || len(task.Required) != 7 {
+		t.Errorf("Task has %d properties, %d required; want 7 and 7", len(task.Properties), len(task.Required))
+	}
+	if task.Properties["description"]["nullable"] != true {
+		t.Error("Task description must be nullable")
+	}
+	errs := doc.Components.Schemas["ErrorEnvelope"].Properties["errors"]
+	extra, _ := errs["additionalProperties"].(map[string]any)
+	if extra["type"] != "array" {
+		t.Errorf("errors must map each field to an array of messages, got %v", extra)
 	}
 }

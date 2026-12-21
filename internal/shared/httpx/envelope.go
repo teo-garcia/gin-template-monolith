@@ -33,15 +33,15 @@ type SuccessMeta struct {
 //
 //	{success:false, statusCode, timestamp, path, method, message, error, errors?, meta{requestId}}
 type ErrorEnvelope struct {
-	Success    bool              `json:"success"`
-	StatusCode int               `json:"statusCode"`
-	Timestamp  string            `json:"timestamp"`
-	Path       string            `json:"path"`
-	Method     string            `json:"method"`
-	Message    string            `json:"message"`
-	Error      string            `json:"error"`
-	Errors     map[string]string `json:"errors,omitempty"`
-	Meta       ErrorMeta         `json:"meta"`
+	Success    bool                `json:"success"`
+	StatusCode int                 `json:"statusCode"`
+	Timestamp  string              `json:"timestamp"`
+	Path       string              `json:"path"`
+	Method     string              `json:"method"`
+	Message    string              `json:"message"`
+	Error      string              `json:"error"`
+	Errors     map[string][]string `json:"errors,omitempty"`
+	Meta       ErrorMeta           `json:"meta"`
 }
 
 // ErrorMeta carries correlation data on the failure path.
@@ -86,7 +86,7 @@ func NewSuccessEnvelope(
 // NewErrorEnvelope builds an error envelope for a request.
 func NewErrorEnvelope(
 	statusCode int, path, method, message, errorName string,
-	fieldErrors map[string]string, requestID string,
+	fieldErrors map[string][]string, requestID string,
 ) ErrorEnvelope {
 	return ErrorEnvelope{
 		Success:    false,

@@ -306,9 +306,12 @@ func schemas() map[string]any {
 					},
 				},
 				"errors": map[string]any{
-					"type":                 "object",
-					"description":          "Field-level validation detail",
-					"additionalProperties": map[string]any{"type": "string"},
+					"type": "object",
+					"description": "Field-level validation detail: each JSON field or query " +
+						"parameter maps to its messages",
+					"additionalProperties": map[string]any{
+						"type": "array", "items": map[string]any{"type": "string"},
+					},
 				},
 				"meta": map[string]any{
 					"type":       "object",
@@ -318,7 +321,7 @@ func schemas() map[string]any {
 		},
 		"Task": map[string]any{
 			"type":     "object",
-			"required": []string{"id", "title", "status", "priority", "createdAt", "updatedAt"},
+			"required": []string{"id", "title", "description", "status", "priority", "createdAt", "updatedAt"},
 			"properties": map[string]any{
 				"id":          map[string]any{"type": "string", "format": "uuid"},
 				"title":       map[string]any{"type": "string", "minLength": 1, "maxLength": 255},
@@ -327,7 +330,6 @@ func schemas() map[string]any {
 				"priority":    map[string]any{"type": "integer", "minimum": 0, "maximum": tasks.MaxPriority},
 				"createdAt":   map[string]any{"type": "string", "format": "date-time"},
 				"updatedAt":   map[string]any{"type": "string", "format": "date-time"},
-				"deletedAt":   map[string]any{"type": "string", "format": "date-time", "nullable": true},
 			},
 		},
 		"PaginatedTasks": map[string]any{
@@ -351,7 +353,7 @@ func schemas() map[string]any {
 			"required": []string{"title"},
 			"properties": map[string]any{
 				"title":       map[string]any{"type": "string", "minLength": 1, "maxLength": 255},
-				"description": map[string]any{"type": "string", "maxLength": 2000},
+				"description": map[string]any{"type": "string", "nullable": true, "maxLength": 2000},
 				"status":      map[string]any{"type": "string", "enum": statusEnum(), "default": "PENDING"},
 				"priority":    map[string]any{"type": "integer", "minimum": 0, "maximum": tasks.MaxPriority, "default": 0},
 			},
@@ -362,7 +364,7 @@ func schemas() map[string]any {
 			"minProperties": 1,
 			"properties": map[string]any{
 				"title":       map[string]any{"type": "string", "minLength": 1, "maxLength": 255},
-				"description": map[string]any{"type": "string", "maxLength": 2000},
+				"description": map[string]any{"type": "string", "nullable": true, "maxLength": 2000},
 				"status":      map[string]any{"type": "string", "enum": statusEnum()},
 				"priority":    map[string]any{"type": "integer", "minimum": 0, "maximum": tasks.MaxPriority},
 			},

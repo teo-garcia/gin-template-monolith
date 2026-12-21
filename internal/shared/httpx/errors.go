@@ -34,7 +34,7 @@ type APIError struct {
 	Name       string
 	Message    string
 	// Fields carries per-field validation detail. It must stay client-safe.
-	Fields map[string]string
+	Fields map[string][]string
 	// cause is logged server-side and never serialized.
 	cause error
 }
@@ -57,13 +57,18 @@ func (e *APIError) WithCause(err error) *APIError {
 	return e
 }
 
-// NewValidationError reports invalid input with per-field detail.
+// NewValidationError reports invalid input with per-field detail: each key is
+// a JSON field name (or query parameter) and each value one message for it.
 func NewValidationError(message string, fields map[string]string) *APIError {
+	detail := make(map[string][]string, len(fields))
+	for field, text := range fields {
+		detail[field] = []string{text}
+	}
 	return &APIError{
 		StatusCode: http.StatusUnprocessableEntity,
 		Name:       ErrValidation,
 		Message:    message,
-		Fields:     fields,
+		Fields:     detail,
 	}
 }
 

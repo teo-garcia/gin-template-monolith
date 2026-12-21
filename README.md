@@ -104,6 +104,9 @@ Success envelope:
 Error envelope:
 `{success: false, statusCode, timestamp, path, method, message, error, errors?, meta{requestId}}`
 
+Every `422` has `error: "ValidationError"` and `errors` as a map from the JSON
+field (or query parameter, or `body`) to a list of messages. Task ids are strings.
+
 Paginated `data`: `{data, meta: {total, page, pageSize}}`
 
 `error` is a stable machine-readable class: `ValidationError`, `BadRequestError`,
@@ -116,7 +119,7 @@ characters, blank or over-long text, and a bad `page`, `pageSize`, `status`, or
 `priority` are `422`. Syntactically broken JSON is `400`, a non-JSON content
 type is `415`, a body over 1 MiB is `413`, and an unknown or malformed task id
 is `404`. In `PATCH`, an omitted field is unchanged and `description: null`
-clears it. Timestamps are UTC.
+clears it; `null` for any other field is `422`. Timestamps are UTC.
 
 Health and metrics responses are deliberately **not** enveloped — orchestrators
 and scrapers parse them directly.

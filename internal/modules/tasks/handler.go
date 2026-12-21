@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -117,7 +118,9 @@ func (h *Handler) Create(c *gin.Context) {
 // Update handles PATCH /api/v1/tasks/:id.
 func (h *Handler) Update(c *gin.Context) {
 	var input UpdateInput
-	if err := decodeBody(c, &input); err != nil {
+	// Only the description may be cleared with null; the other fields are
+	// required columns, so null is a validation error, not "unchanged".
+	if err := decodeBody(c, &input, "title", "status", "priority"); err != nil {
 		_ = c.Error(err)
 		return
 	}
@@ -167,13 +170,18 @@ func queryInt(c *gin.Context, name string, fallback, minimum, maximum int) (int,
 // Failure modes map to distinct statuses: a body that is not JSON at all is a
 // 415, JSON that is syntactically broken is a 400, and well-formed JSON of the
 // wrong shape (wrong types, unknown fields, rule violations) is a 422.
-func decodeBody(c *gin.Context, target any) error {
+//
+// Any name in nonNullable is rejected when the body sets it to null.
+func decodeBody(c *gin.Context, target any, nonNullable ...string) error {
 	if mediaType, _, err := mime.ParseMediaType(c.ContentType()); err != nil || mediaType != "application/json" {
 		return httpx.NewUnsupportedMediaTypeError("Content-Type must be application/json")
 	}
 
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
-	decoder := json.NewDecoder(c.Request.Body)
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes))
+	if err != nil {
+		return decodeError(err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(target); err != nil {
@@ -184,10 +192,35 @@ func decodeBody(c *gin.Context, target any) error {
 		return httpx.NewBadRequestError("Malformed request body")
 	}
 
+	if err := rejectNulls(raw, nonNullable); err != nil {
+		return err
+	}
+
 	if err := binding.Validator.ValidateStruct(target); err != nil {
 		return bindingError(err)
 	}
 	return nil
+}
+
+// rejectNulls reports a validation error for each named key the body sets to
+// null. A pointer field cannot tell null from absent, so this reads the keys.
+func rejectNulls(raw []byte, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	// The body already decoded into a struct, so it is an object.
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &keys)
+	fields := map[string]string{}
+	for _, name := range names {
+		if value, ok := keys[name]; ok && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			fields[name] = "must not be null"
+		}
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	return httpx.NewValidationError("Validation failed", fields)
 }
 
 // decodeError classifies a JSON decoding failure.
