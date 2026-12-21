@@ -70,7 +70,7 @@ make docker-dev
 | `make check` | Single CI gate: lint + format check + tests + coverage |
 | `make test` | Unit tests with `-race -shuffle=on` (no infrastructure needed) |
 | `make test-integration` | Tests that need Postgres and Redis |
-| `make coverage` | Tests with coverage into `coverage/` (text + html) |
+| `make coverage` | Tests with coverage into `coverage/` (text + lcov + html); set `DATABASE_URL` to include the Postgres tests |
 | `make lint-check` | Run linters |
 | `make format` | Apply gofumpt + gci |
 | `make format-check` | Verify formatting without writing |
