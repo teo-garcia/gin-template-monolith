@@ -214,7 +214,9 @@ func envelopedResponse(description string, dataSchema map[string]any) map[string
 		"allOf": []any{
 			ref("SuccessEnvelope"),
 			map[string]any{
-				"type":       "object",
+				"type": "object",
+				// Repeated here because type generators read each part alone.
+				"required":   []string{"data"},
 				"properties": map[string]any{"data": dataSchema},
 			},
 		},
