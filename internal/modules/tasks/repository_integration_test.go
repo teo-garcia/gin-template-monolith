@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,9 +16,9 @@ import (
 )
 
 func TestGORMRepositoryLifecycle(t *testing.T) {
-	databaseURL := os.Getenv("DATABASE_URL")
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {
-		t.Fatal("DATABASE_URL is required for integration tests")
+		t.Fatal("TEST_DATABASE_URL is required for integration tests")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -36,18 +37,35 @@ func TestGORMRepositoryLifecycle(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = database.Close(db) })
 
-	if err := db.WithContext(ctx).Exec("TRUNCATE TABLE tasks").Error; err != nil {
-		t.Fatalf("reset tasks table: %v", err)
+	// Check the actual connection, including any URL query overrides.
+	tx := db.WithContext(ctx).Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
 	}
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cleanupCancel()
-		if cleanupErr := db.WithContext(cleanupCtx).Exec("TRUNCATE TABLE tasks").Error; cleanupErr != nil {
-			t.Errorf("clean tasks table: %v", cleanupErr)
+		if err := tx.Rollback().Error; err != nil {
+			t.Errorf("roll back integration test: %v", err)
 		}
 	})
 
-	repository := tasks.NewGORMRepository(db)
+	var name string
+	if err := tx.Raw("SELECT current_database()").Scan(&name).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(name, "_test") {
+		t.Fatal("integration tests require a database name ending in _test")
+	}
+
+	// Keep every query on one connection. The temporary table starts empty,
+	// uses the migrated columns and indexes, and cannot outlive this test.
+	if err := tx.Exec("CREATE TEMP TABLE tasks (LIKE public.tasks INCLUDING ALL) ON COMMIT DROP").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Exec("SET LOCAL search_path = pg_temp").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	repository := tasks.NewGORMRepository(tx)
 	description := "stored by GORM"
 
 	low, err := repository.Create(ctx, tasks.Task{

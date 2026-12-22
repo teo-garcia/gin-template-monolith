@@ -11,9 +11,9 @@ module, and delete it once the project has its own.
 ## Done means
 
 - `make check` passes. It needs no database.
-- `make test-integration` passes when SQL or a repository changes. It reads
-  `.env.test` and needs its own PostgreSQL and Redis; use different ports when
-  another project owns `5432` and `6379`.
+- `make test-integration` passes when SQL or a repository changes. Use a
+  migrated PostgreSQL database ending in `_test`. The test targets use
+  `TEST_DATABASE_URL` or `.env.test`, never an inherited `DATABASE_URL`.
 
 ## API contract
 

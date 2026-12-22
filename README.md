@@ -60,6 +60,24 @@ make docker-dev
 
 ---
 
+### PostgreSQL integration tests
+
+Use a dedicated database whose name ends in `_test`. Local Compose creates
+`gin_monolith_test` when it initializes a new volume. Check that the URL in
+`.env.test` points to that database before applying migrations.
+
+```bash
+test -s .env.test && env -u DATABASE_URL make db-deploy ENV_FILE=.env.test
+make test-integration
+make coverage-integration
+```
+
+The test targets ignore an inherited `DATABASE_URL`. They take the URL from
+`.env.test` or an explicit `TEST_DATABASE_URL` (which takes precedence).
+CI migrates the same database separately. The test checks the connected
+database name and uses a temporary copy of the migrated tasks table inside
+a transaction. Normal checks require no running database.
+
 ## Scripts
 
 | Command | Description |
@@ -69,8 +87,9 @@ make docker-dev
 | `make start` | Run the production binary |
 | `make check` | Single CI gate: lint + format check + tests + coverage |
 | `make test` | Unit tests with `-race -shuffle=on` (no infrastructure needed) |
-| `make test-integration` | Tests that need Postgres and Redis |
-| `make coverage` | Tests with coverage into `coverage/` (text + lcov + html); set `DATABASE_URL` to include the Postgres tests |
+| `make test-integration` | Repository tests in a dedicated PostgreSQL test database |
+| `make coverage` | Unit coverage in `coverage/` (text, LCOV and HTML), independent of `DATABASE_URL` |
+| `make coverage-integration` | Include PostgreSQL repository tests in the coverage report |
 | `make lint-check` | Run linters |
 | `make format` | Apply gofumpt + gci |
 | `make format-check` | Verify formatting without writing |
