@@ -14,12 +14,27 @@ import (
 	"github.com/teo-garcia/gin-template-monolith/internal/config"
 )
 
+// Bootstrap is safe even when configuration cannot be parsed.
+func Bootstrap() *slog.Logger {
+	return slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{ReplaceAttr: eventFields}))
+}
+
+func eventFields(_ []string, a slog.Attr) slog.Attr {
+	switch a.Key {
+	case slog.TimeKey:
+		a.Key = "timestamp"
+	case slog.LevelKey:
+		a.Value = slog.StringValue(strings.ToLower(a.Value.String()))
+	}
+	return a
+}
+
 // New builds the application logger from config.
 func New(cfg config.Config) *slog.Logger {
-	opts := &slog.HandlerOptions{Level: ParseLevel(cfg.Log.Level)}
+	opts := &slog.HandlerOptions{Level: ParseLevel(cfg.Log.Level), ReplaceAttr: eventFields}
 
 	var handler slog.Handler
-	if cfg.Log.JSON {
+	if cfg.Log.JSON || cfg.IsProduction() {
 		handler = slog.NewJSONHandler(os.Stdout, opts)
 	} else {
 		handler = slog.NewTextHandler(os.Stdout, opts)

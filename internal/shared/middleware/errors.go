@@ -3,7 +3,6 @@ package middleware
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -31,7 +30,7 @@ func Context(apiVersion string) gin.HandlerFunc {
 //
 // This is the single place a failure becomes a response body. Handlers never
 // serialize errors themselves, so the wire contract cannot drift per route.
-func ErrorHandler(logger *slog.Logger) gin.HandlerFunc {
+func ErrorHandler() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Next()
 
@@ -45,23 +44,6 @@ func ErrorHandler(logger *slog.Logger) gin.HandlerFunc {
 
 		err := c.Errors.Last().Err
 		apiErr := translate(err)
-
-		attrs := []any{
-			slog.String("requestId", GetRequestID(c)),
-			slog.String("method", c.Request.Method),
-			slog.String("path", c.Request.URL.Path),
-			slog.Int("status", apiErr.StatusCode),
-			slog.String("error", apiErr.Name),
-		}
-		if apiErr.StatusCode >= http.StatusInternalServerError {
-			// 5xx keeps the full chain server-side; the client sees only the
-			// client-safe message.
-			logger.ErrorContext(c.Request.Context(), "request failed",
-				append(attrs, slog.String("cause", err.Error()))...)
-		} else {
-			logger.WarnContext(c.Request.Context(), "request rejected",
-				append(attrs, slog.String("detail", apiErr.Message))...)
-		}
 
 		httpx.RespondError(c, apiErr)
 	}
@@ -89,14 +71,9 @@ func translate(err error) *httpx.APIError {
 //
 // Without this a panic would kill the connection with no body and no
 // correlation ID, which is the least debuggable possible failure.
-func Recovery(logger *slog.Logger) gin.HandlerFunc {
-	return gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, recovered any) {
-		logger.ErrorContext(c.Request.Context(), "panic recovered",
-			slog.String("requestId", GetRequestID(c)),
-			slog.String("method", c.Request.Method),
-			slog.String("path", c.Request.URL.Path),
-			slog.Any("panic", recovered),
-		)
+func Recovery() gin.HandlerFunc {
+	return gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, _ any) {
+		c.Set("error_kind", "panic")
 		httpx.RespondError(c, httpx.NewInternalError("Internal server error"))
 	})
 }

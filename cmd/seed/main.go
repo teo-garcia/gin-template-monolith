@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 
 	"github.com/teo-garcia/gin-template-monolith/internal/config"
 	"github.com/teo-garcia/gin-template-monolith/internal/shared/database"
+	"github.com/teo-garcia/gin-template-monolith/internal/shared/logging"
 )
 
 // sampleTasks mirrors the seed sets in the Nest, FastAPI, Django, and Spring
@@ -40,19 +40,19 @@ var sampleTasks = []seedTask{
 }
 
 func main() {
-	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "seed:", err)
+	if failure := run(); failure != "" {
+		logging.Bootstrap().Error("seed failed", "error_kind", failure)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run() string {
 	cfg, err := config.Load()
 	if err != nil {
-		return fmt.Errorf("load configuration: %w", err)
+		return "configuration"
 	}
 	if cfg.IsProduction() {
-		return fmt.Errorf("refusing to seed a production database")
+		return "production_seed_refused"
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -60,7 +60,7 @@ func run() error {
 
 	db, err := database.Connect(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("connect to database: %w", err)
+		return "database_connect"
 	}
 	defer func() { _ = database.Close(db) }()
 
@@ -79,15 +79,15 @@ func run() error {
 				DoUpdates: clause.Assignments(updates),
 			}).Create(&task)
 			if result.Error != nil {
-				return fmt.Errorf("seed task %s: %w", task.ID, result.Error)
+				return result.Error
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("commit seed transaction: %w", err)
+		return "transaction"
 	}
 
-	fmt.Printf("seeded %d tasks\n", len(sampleTasks))
-	return nil
+	logging.New(cfg).Info("seeded tasks", "count", len(sampleTasks))
+	return ""
 }

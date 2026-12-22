@@ -21,22 +21,29 @@ var quietPaths = []string{"/health", "/metrics"}
 func Logger(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
-		path := c.Request.URL.Path
+		// Save the original context before Timeout installs a child and cancels it on return.
+		client := c.Request.Context()
 
 		c.Next()
 
-		if isQuiet(path) {
+		if isQuiet(c.FullPath()) && c.Writer.Status() < 400 {
 			return
 		}
 
 		status := c.Writer.Status()
+		if client.Err() != nil {
+			status = 499
+		}
+		route := c.FullPath()
+		if route == "" {
+			route = "unmatched"
+		}
 		attrs := []any{
-			slog.String("requestId", GetRequestID(c)),
+			slog.String("request_id", GetRequestID(c)),
 			slog.String("method", c.Request.Method),
-			slog.String("path", path),
-			slog.String("route", c.FullPath()),
+			slog.String("route", route),
 			slog.Int("status", status),
-			slog.Duration("duration", time.Since(start)),
+			slog.Float64("duration_ms", float64(time.Since(start))/float64(time.Millisecond)),
 			slog.Int("bytes", c.Writer.Size()),
 		}
 		spanContext := trace.SpanContextFromContext(c.Request.Context())
@@ -51,18 +58,22 @@ func Logger(logger *slog.Logger) gin.HandlerFunc {
 		ctx := c.Request.Context()
 		switch {
 		case status >= 500:
-			logger.ErrorContext(ctx, "request completed", attrs...)
+			kind := c.GetString("error_kind")
+			if kind == "" {
+				kind = "application"
+			}
+			logger.ErrorContext(ctx, "request", append(attrs, slog.String("error_kind", kind))...)
 		case status >= 400:
-			logger.WarnContext(ctx, "request completed", attrs...)
+			logger.WarnContext(ctx, "request", attrs...)
 		default:
-			logger.InfoContext(ctx, "request completed", attrs...)
+			logger.InfoContext(ctx, "request", attrs...)
 		}
 	}
 }
 
 func isQuiet(path string) bool {
 	for _, prefix := range quietPaths {
-		if strings.HasPrefix(path, prefix) {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
 	}
