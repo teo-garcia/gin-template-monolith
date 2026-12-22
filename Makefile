@@ -1,5 +1,5 @@
 .PHONY: help dev build start start-prod tools lint lint-check lint-sync format format-check \
-        test test-integration run-integration coverage check db-migrate db-deploy \
+        test test-integration coverage coverage-integration check db-migrate db-deploy \
         db-rollback db-seed db-version docker-dev docker-build clean
 
 # Pinned so a Renovate bump to the linter is a reviewable change, not a
@@ -74,30 +74,33 @@ GOTEST_ARGS = $(shell go tool gotest-config-path --args)
 test: ## Run unit tests (no infrastructure required)
 	go test -race -shuffle=on ./...
 
-test-integration: ## Run tests that need Postgres and Redis
-	@ENV_FILE=.env.test $(MAKE) --no-print-directory run-integration
+# Only the explicit integration targets may load a database address. CI sets
+# TEST_DATABASE_URL directly. A local .env.test uses the app's DATABASE_URL.
+LOAD_TEST_DB = set -eu; unset DATABASE_URL; \
+	if [ -z "$${TEST_DATABASE_URL:-}" ]; then \
+		test -s .env.test || { echo "Set TEST_DATABASE_URL or configure .env.test" >&2; exit 1; }; \
+		. ./.env.test; export TEST_DATABASE_URL="$${DATABASE_URL:?Missing DATABASE_URL in .env.test}"; \
+	fi;
 
-run-integration:
-	@$(RUN_WITH_ENV) go test -race -tags=integration ./...
+test-integration: ## Run tests against a dedicated PostgreSQL test database
+	@$(LOAD_TEST_DB) go test -count=1 -race -tags=integration ./...
 
 # Each package's test binary writes its own copy of every block under
 # -coverpkg=./..., so the profile holds the same block many times. gotest-cover
 # sums raw blocks, which would inflate the denominator and report a fraction of
 # the real figure, so the duplicates are merged (counts summed) first.
 # TODO: drop the merge once gotest-config-shared merges duplicate blocks itself.
-#
-# The Postgres repository test is behind the integration build tag. Without
-# DATABASE_URL it is not compiled, so say so instead of silently reporting a
-# lower number.
-COVER_TAGS := $(if $(DATABASE_URL),-tags=integration,)
 
 # gotest-cover applies the exclusions Go cannot express (cmd mains, seed,
 # migrations, generated code, tests), then writes the text, lcov, and html
 # reporters the portfolio coverage contract requires.
-coverage: ## Run tests with coverage into coverage/ (set DATABASE_URL to include the Postgres tests)
+coverage: ## Run unit coverage without a database
+coverage-integration: ## Include the PostgreSQL repository in coverage
+coverage: COVER_TEST = go test
+coverage-integration: COVER_TEST = @$(LOAD_TEST_DB) go test -tags=integration
+coverage coverage-integration:
 	@mkdir -p coverage
-	@[ -n "$(DATABASE_URL)" ] || echo "coverage: DATABASE_URL not set, Postgres repository tests are NOT included (repository.go counts as uncovered)"
-	go test $(COVER_TAGS) $(GOTEST_ARGS)
+	$(COVER_TEST) $(GOTEST_ARGS)
 	@awk 'NR==1 {print; next} {k=$$1" "$$2; if (!(k in c)) o[++n]=k; c[k]+=$$3} END {for (i=1;i<=n;i++) print o[i], c[o[i]]}' \
 		coverage/coverage.out > coverage/coverage.merged && mv coverage/coverage.merged coverage/coverage.out
 	go tool gotest-cover
