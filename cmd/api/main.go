@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	redislog "github.com/redis/go-redis/v9/logging"
 
 	"github.com/teo-garcia/gin-template-monolith/internal/config"
 	"github.com/teo-garcia/gin-template-monolith/internal/server"
@@ -27,18 +28,16 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
-		// The logger may not exist yet if config failed, so this one message
-		// goes to stderr directly.
-		fmt.Fprintln(os.Stderr, "fatal:", err)
+	if failure := run(); failure != "" {
+		logging.Bootstrap().Error("app.error", "error_kind", failure)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run() string {
 	cfg, err := config.Load()
 	if err != nil {
-		return fmt.Errorf("load configuration: %w", err)
+		return "configuration"
 	}
 
 	logger := logging.New(cfg)
@@ -50,19 +49,22 @@ func run() error {
 
 	shutdownTracing, err := tracing.Setup(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("configure tracing: %w", err)
+		return "tracing"
 	}
 
 	db, err := database.Connect(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("connect to database: %w", err)
+		return "database_connect"
 	}
 	defer func() {
 		if err := database.Close(db); err != nil {
-			logger.Warn("closing database failed", slog.String("error", err.Error()))
+			logger.Warn("closing database failed")
 		}
 	}()
 
+	// Driver retry diagnostics can include connection details. Report availability
+	// via our startup and rate limiter events instead.
+	redislog.Disable()
 	rdb := redis.NewClient(&redis.Options{
 		Addr:     cfg.Redis.Addr(),
 		Password: cfg.Redis.Password,
@@ -76,7 +78,7 @@ func run() error {
 	})
 	defer func() {
 		if err := rdb.Close(); err != nil {
-			logger.Warn("closing redis client failed", slog.String("error", err.Error()))
+			logger.Warn("closing redis client failed")
 		}
 	}()
 
@@ -84,9 +86,7 @@ func run() error {
 	// Redis down should degrade, not refuse to boot.
 	pingCtx, cancelPing := context.WithTimeout(ctx, 3*time.Second)
 	if err := rdb.Ping(pingCtx).Err(); err != nil {
-		logger.Warn("redis unreachable at startup; rate limiting will fail open",
-			slog.String("addr", cfg.Redis.Addr()),
-			slog.String("error", err.Error()))
+		logger.Warn("redis unreachable at startup; rate limiting will fail open")
 	}
 	cancelPing()
 
@@ -110,21 +110,26 @@ func run() error {
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 
-	serverErr := make(chan error, 1)
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp", httpServer.Addr)
+	if err != nil {
+		return "listen"
+	}
+	serverErr := make(chan struct{}, 1)
 	go func() {
 		logger.Info("server listening",
 			slog.String("addr", httpServer.Addr),
 			slog.String("apiPrefix", cfg.App.APIPrefix),
 			slog.Bool("docs", cfg.App.DocsEnabled))
 
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErr <- err
+		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- struct{}{}
 		}
 	}()
 
 	select {
-	case err := <-serverErr:
-		return fmt.Errorf("http server failed: %w", err)
+	case <-serverErr:
+		return "serve"
 	case <-ctx.Done():
 		logger.Info("shutdown signal received, draining connections",
 			slog.Duration("timeout", cfg.App.ShutdownTimeout))
@@ -135,15 +140,14 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.App.ShutdownTimeout)
 	defer cancel()
 
-	var shutdownErr error
+	var shutdownErr string
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		shutdownErr = fmt.Errorf("drain http server: %w", err)
-		logger.Error("graceful shutdown failed, closing forcibly",
-			slog.String("error", err.Error()))
+		shutdownErr = "shutdown"
+		logger.Error("graceful shutdown failed, closing forcibly")
 		_ = httpServer.Close()
 	}
 	if err := shutdownTracing(shutdownCtx); err != nil {
-		logger.Warn("flushing traces failed", slog.String("error", err.Error()))
+		logger.Warn("flushing traces failed")
 	}
 
 	logger.Info("shutdown complete")

@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -53,5 +54,53 @@ func TestLoggerCorrelatesTraceWithoutSensitiveRequestData(t *testing.T) {
 	}
 	if _, exists := event["ip"]; exists {
 		t.Fatal("client IP must not be logged")
+	}
+}
+
+func TestSafeRequestEvents(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var out bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&out, nil))
+	r := gin.New()
+	r.Use(RequestID(), Logger(logger), Recovery(), ErrorHandler())
+	r.GET("/tasks/:id", func(c *gin.Context) {
+		switch c.Param("id") {
+		case "private-panic":
+			panic("private-panic-value")
+		case "private-failure":
+			_ = c.Error(errors.New("private-driver-error"))
+		case "private-invalid":
+			c.Status(422)
+		default:
+			c.Status(200)
+		}
+	})
+	for _, tc := range []struct {
+		path   string
+		status int
+		level  string
+	}{
+		{"/tasks/private-value", 200, "INFO"},
+		{"/tasks/private-invalid", 422, "WARN"},
+		{"/tasks/private-failure", 500, "ERROR"},
+		{"/tasks/private-panic", 500, "ERROR"},
+		{"/private-route", 404, "WARN"},
+		{"/health/private-route", 404, "WARN"},
+	} {
+		out.Reset()
+		req := httptest.NewRequest(http.MethodGet, tc.path+"?q=private-query", http.NoBody)
+		req.Header.Set(RequestIDHeader, "probe-id")
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, req)
+		var event map[string]any
+		if err := json.Unmarshal(out.Bytes(), &event); err != nil || bytes.Contains(out.Bytes(), []byte("private-")) {
+			t.Fatalf("expected one redacted event for status %d", tc.status)
+		}
+		if _, ok := event["duration_ms"].(float64); !ok || event["request_id"] != "probe-id" || event["status"] != float64(tc.status) || event["level"] != tc.level || event["msg"] != "request" || res.Code != tc.status {
+			t.Fatalf("unexpected event %v", event)
+		}
+		if tc.status == 500 && event["error_kind"] == nil {
+			t.Fatal("missing failure category")
+		}
 	}
 }

@@ -133,8 +133,7 @@ func Throttle(limiter Limiter, cfg config.Config, logger *slog.Logger) gin.Handl
 		count, reset, err := limiter.Allow(c.Request.Context(), key, limit, window)
 		if err != nil {
 			logger.WarnContext(c.Request.Context(), "rate limiter unavailable, allowing request",
-				slog.String("requestId", GetRequestID(c)),
-				slog.String("error", err.Error()))
+				slog.String("request_id", GetRequestID(c)))
 			c.Next()
 			return
 		}

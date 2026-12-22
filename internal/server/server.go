@@ -68,21 +68,21 @@ func New(cfg config.Config, deps Dependencies) *gin.Engine {
 	// the error handler before the routes it renders errors for.
 	engine.Use(middleware.RequestID())
 	engine.Use(middleware.Context(cfg.App.Version))
-	engine.Use(middleware.Recovery(logger))
-	engine.Use(middleware.SecurityHeaders())
-	engine.Use(middleware.CORS(cfg))
-	engine.Use(middleware.Logger(logger))
-
 	if cfg.OTel.Enabled {
 		engine.Use(otelgin.Middleware(cfg.OTel.ServiceName))
 	}
+	engine.Use(middleware.Logger(logger))
+	engine.Use(middleware.Recovery())
+	engine.Use(middleware.SecurityHeaders())
+	engine.Use(middleware.CORS(cfg))
+
 	if deps.Metrics != nil && cfg.Metrics.Enabled {
 		engine.Use(deps.Metrics.Middleware())
 	}
 
 	engine.Use(middleware.Throttle(resolveLimiter(deps), cfg, logger))
 	engine.Use(middleware.Timeout(cfg.App.RequestTimeout))
-	engine.Use(middleware.ErrorHandler(logger))
+	engine.Use(middleware.ErrorHandler())
 
 	registerSystemRoutes(engine, cfg, deps)
 	registerAPIRoutes(engine, cfg, deps)

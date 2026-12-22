@@ -1,0 +1,7 @@
+linters:
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^(fmt\.((Print|Fprint)(f|ln)?)|print(ln)?|os\.(Stdout|Stderr)\.Write(String)?)$'
+          msg: Use the configured logger for diagnostics.

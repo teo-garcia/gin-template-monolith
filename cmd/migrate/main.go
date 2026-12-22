@@ -10,21 +10,21 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/teo-garcia/gin-template-monolith/internal/config"
 	"github.com/teo-garcia/gin-template-monolith/internal/shared/database"
+	"github.com/teo-garcia/gin-template-monolith/internal/shared/logging"
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "migrate:", err)
+	if failure := run(os.Args[1:]); failure != "" {
+		logging.Bootstrap().Error("migrate failed", "error_kind", failure)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+func run(args []string) string {
 	command := "up"
 	if len(args) > 0 {
 		command = args[0]
@@ -32,63 +32,62 @@ func run(args []string) error {
 
 	cfg, err := config.Load()
 	if err != nil {
-		return fmt.Errorf("load configuration: %w", err)
+		return "configuration"
 	}
 
+	cfg.Log.Level = "info" // Always report the schema version, even with a quiet server log level.
+	logger := logging.New(cfg)
 	migrator, err := database.NewMigrator(cfg.Database.URL)
 	if err != nil {
-		return err
+		return "database_connect"
 	}
 	defer func() {
 		if err := migrator.Close(); err != nil {
-			fmt.Fprintln(os.Stderr, "migrate: closing migrator:", err)
+			logging.Bootstrap().Warn("closing migrator failed")
 		}
 	}()
 
 	version, dirty, err := migrator.Version()
 	if err != nil {
-		return err
+		return "read_version"
 	}
 	// A dirty schema means a previous migration failed part-way. Continuing
 	// would compound an unknown state, so stop and demand a human.
 	if dirty && command != "version" {
-		return fmt.Errorf(
-			"schema version %d is dirty; resolve it manually before running migrations", version,
-		)
+		return "dirty_schema"
 	}
 
 	switch command {
 	case "up":
 		if err := migrator.Up(); err != nil {
-			return err
+			return "migrate_up"
 		}
 		newVersion, _, err := migrator.Version()
 		if err != nil {
-			return err
+			return "read_version"
 		}
 		if newVersion == version {
-			fmt.Printf("no pending migrations (schema version %d)\n", version)
+			logger.Info("no pending migrations", "version", version)
 		} else {
-			fmt.Printf("migrated schema %d -> %d\n", version, newVersion)
+			logger.Info("migrated schema", "from", version, "version", newVersion)
 		}
-		return nil
+		return ""
 
 	case "down":
 		if cfg.IsProduction() {
-			return fmt.Errorf("refusing to run `down` in production; " +
-				"roll back with a backup restore or a forward-fix migration")
+			return "production_rollback_refused"
 		}
 		if err := migrator.Down(); err != nil {
-			return err
+			return "migrate_down"
 		}
-		fmt.Println("rolled back all migrations")
-		return nil
+		logger.Info("rolled back all migrations")
+		return ""
 
 	case "version":
-		fmt.Printf("schema version %d (dirty: %t)\n", version, dirty)
-		return nil
+		logger.Info("schema version", "version", version, "dirty", dirty)
+		return ""
 
 	default:
-		return fmt.Errorf("unknown command %q; want up, down, or version", command)
+		return "unknown_command"
 	}
 }
