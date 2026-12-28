@@ -52,7 +52,7 @@ services:
     restart: unless-stopped
     environment:
       APP_ENV: production
-      PORT: ${PORT:-3000}
+      PORT: "3000"
       API_PREFIX: ${API_PREFIX:-/api/v1}
       DATABASE_URL: postgres://${DATABASE_USER:-postgres}:${DATABASE_PASSWORD:-postgres}@db:5432/${DATABASE_NAME:-gin_monolith}?sslmode=disable
       DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}

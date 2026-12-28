@@ -198,11 +198,15 @@ refuses to proceed until a human resolves it.
 
 ## Environment
 
-See `.env.example`. `make dev`, `make start`, and the database targets load it
-automatically. Every variable is validated at startup and the process refuses to
+Copy `.env.example` to `.env`. `make dev`, `make start`, and the database targets
+load `.env` automatically. Configuration is validated at startup and the process refuses to
 boot on a bad value — all problems are reported at once, not one per restart.
 
 `DATABASE_URL` is the canonical database address and has no default.
+
+For local runs and development Compose, `PORT` selects the application port
+(default 3000). With `docker-compose.prod.yml`, nginx publishes `HTTP_PORT`
+(default 8080) and connects to the app internally on port 3000.
 
 ### Environment promotion checklist
 
@@ -245,6 +249,9 @@ both versions.
   default and enabled with `OTEL_ENABLED=true`.
 - Attach to the shared local stack with
   `docker compose -f docker-compose.yml -f docker-compose.observability.yml up`.
+  If you also use the production override, leave `PORT` at 3000 so the
+  Prometheus discovery label matches the internal listener. Change
+  `HTTP_PORT` for public access.
 
 ---
 
@@ -292,10 +299,23 @@ exercise the same shared contract.
 
 1. Rename the module: replace `github.com/teo-garcia/gin-template-monolith` in
    `go.mod` and all imports.
-2. Rename the Compose container names, database name, and
-   `OTEL_SERVICE_NAME`.
-3. Replace `internal/modules/tasks` with a real domain, then delete
-   `cmd/seed`'s sample data and `migrations/000001_create_tasks.*`.
+2. Update the Compose container names, `APP_NAME` and `OTEL_SERVICE_NAME`.
+   Match the database in `DATABASE_URL` to `DATABASE_NAME`. Keep the separate
+   `_test` database in `.env.test.example`, `.env.test` and
+   `docker/init-test-db.sql` in sync.
+3. Replace `internal/modules/tasks`, its routes, OpenAPI entries, tests and
+   seed data. Keep `cmd/seed` buildable for Docker.
+   - **Before any migrations have been applied**, replace both
+     `000001_create_tasks` and `000002_widen_task_title` pairs in `migrations/`
+     with a numbered pair such as `000001_create_deliveries.up.sql` and
+     `000001_create_deliveries.down.sql`. The second sample migration
+     depends on the first. SQL files are embedded at build time. Run
+     `make db-deploy` twice on a fresh database and check `make db-version`.
+   - **If migrations have already been applied**, keep their history intact.
+     Add a new numbered pair for each schema change.
+   - In `.github/workflows/ci.yml`, adapt the row preservation check and
+     `TestGORMRepositoryLifecycle` assertion to the new domain. Replace the
+     task-specific shared conformance step with checks for your own API.
 4. Decide `DOCS_ENABLED` per environment and set a real `OPENAPI_SERVER_URL`.
 5. Review the environment promotion checklist above before the first deploy.
 
