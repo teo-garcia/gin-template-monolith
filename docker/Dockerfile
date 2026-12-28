@@ -27,7 +27,7 @@ WORKDIR /app
 COPY --from=builder --chown=app:app /out/api /out/migrate /out/seed ./
 
 USER app
-ENV PORT=3000
+ENV PORT=3000 DOCS_ENABLED=false
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \

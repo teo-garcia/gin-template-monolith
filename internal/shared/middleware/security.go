@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,7 +18,14 @@ import (
 //
 // HSTS is only emitted over TLS: sending it on plaintext localhost would pin
 // browsers to https for a scheme the dev server does not serve.
-func SecurityHeaders() gin.HandlerFunc {
+func SecurityHeaders(cfg config.Config) gin.HandlerFunc {
+	docsConnectSrc := "'self'"
+	server, err := url.Parse(cfg.App.OpenAPIServer)
+	if err == nil && (server.Scheme == "http" || server.Scheme == "https") &&
+		server.Host != "" && !strings.ContainsAny(server.Host, "*,;'") {
+		docsConnectSrc += " " + server.Scheme + "://" + server.Host
+	}
+
 	return func(c *gin.Context) {
 		h := c.Writer.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
@@ -30,11 +38,11 @@ func SecurityHeaders() gin.HandlerFunc {
 
 		// This is an API: the only HTML it serves is the docs page, which needs
 		// its own inline styles and scripts.
-		if strings.HasPrefix(c.Request.URL.Path, "/docs") {
+		if cfg.App.DocsEnabled && c.Request.URL.Path == "/docs" {
 			h.Set("Content-Security-Policy",
 				"default-src 'self'; script-src 'self' 'unsafe-inline'; "+
 					"style-src 'self' 'unsafe-inline'; img-src 'self' data:; "+
-					"connect-src 'self'; frame-ancestors 'none'")
+					"connect-src "+docsConnectSrc+"; frame-ancestors 'none'; base-uri 'none'")
 		} else {
 			h.Set("Content-Security-Policy",
 				"default-src 'none'; frame-ancestors 'none'; base-uri 'none'")

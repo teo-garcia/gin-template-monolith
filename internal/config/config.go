@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -37,8 +38,8 @@ type App struct {
 	Version         string        `env:"API_VERSION"      envDefault:"1"`
 	ShutdownTimeout time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"10s"`
 	RequestTimeout  time.Duration `env:"REQUEST_TIMEOUT"  envDefault:"30s"`
-	DocsEnabled     bool          `env:"DOCS_ENABLED"     envDefault:"true"`
-	OpenAPIServer   string        `env:"OPENAPI_SERVER_URL" envDefault:"http://localhost:3000"`
+	DocsEnabled     bool          `env:"DOCS_ENABLED"`
+	OpenAPIServer   string        `env:"OPENAPI_SERVER_URL"`
 	// TrustProxyHops is how many reverse proxies sit in front of the service.
 	// 0 keys rate limits on the socket peer and ignores X-Forwarded-For; N
 	// trusts the Nth entry from the right of X-Forwarded-For.
@@ -122,6 +123,9 @@ func Load() (Config, error) {
 	var cfg Config
 	if err := env.Parse(&cfg); err != nil {
 		return Config{}, fmt.Errorf("read environment: %w", err)
+	}
+	if _, configured := os.LookupEnv("DOCS_ENABLED"); !configured {
+		cfg.App.DocsEnabled = !cfg.IsProduction()
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err

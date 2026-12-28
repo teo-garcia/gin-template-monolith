@@ -49,8 +49,16 @@ make db-seed
 make dev
 ```
 
-The app starts on `http://localhost:3000`. API docs at `/docs` when
-`DOCS_ENABLED=true`; OpenAPI JSON at `/openapi.json`.
+The app starts on `http://localhost:3000`. Open [Swagger UI](http://localhost:3000/docs)
+to try requests interactively. Expand `POST /api/v1/tasks`, select **Try it out**,
+and execute the example to create a task. Replace the title with spaces and
+execute again to see the validation error. The OpenAPI document is at
+`/openapi.json`, and the Go binary serves the Swagger UI assets locally.
+
+Docs are enabled by default in development and disabled by default in
+production, including the production Compose setup. Set `DOCS_ENABLED` to
+`true` or `false` to override the default. Swagger UI sends requests to the
+current origin unless you set `OPENAPI_SERVER_URL`.
 
 Or run the whole stack in containers:
 
@@ -215,8 +223,8 @@ For local runs and development Compose, `PORT` selects the application port
 | `APP_ENV` | `development` | `staging` / `production` |
 | `DATABASE_URL` | local Compose credentials | managed instance, rotated secret, never reused from local |
 | `CORS_ORIGIN` | `http://localhost:3000` | explicit origin list; `*` is rejected in production |
-| `DOCS_ENABLED` | `true` | decide per environment; default it off for public deployments |
-| `OPENAPI_SERVER_URL` | `http://localhost:3000` | the public base URL |
+| `DOCS_ENABLED` | `true` by default | `true` by default in staging, `false` by default in production |
+| `OPENAPI_SERVER_URL` | current origin by default | optional public API base URL |
 | `LOG_LEVEL` / `LOG_JSON` | `info` / `false` | `info` / `true` |
 | `THROTTLE_LIMIT` / `THROTTLE_TTL` | `100` / `60` | tune to real traffic |
 | `TRUST_PROXY_HOPS` | `0` | `1` behind the bundled nginx; the number of proxies in front of the app |
@@ -316,7 +324,8 @@ exercise the same shared contract.
    - In `.github/workflows/ci.yml`, adapt the row preservation check and
      `TestGORMRepositoryLifecycle` assertion to the new domain. Replace the
      task-specific shared conformance step with checks for your own API.
-4. Decide `DOCS_ENABLED` per environment and set a real `OPENAPI_SERVER_URL`.
+4. Decide `DOCS_ENABLED` per environment. Set `OPENAPI_SERVER_URL` if the
+   documented API uses a different base URL.
 5. Review the environment promotion checklist above before the first deploy.
 
 **Non-goals:** this template does not include authentication, background

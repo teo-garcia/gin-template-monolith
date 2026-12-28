@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/teo-garcia/gin-template-monolith/internal/config"
 	"github.com/teo-garcia/gin-template-monolith/internal/modules/tasks"
 	"github.com/teo-garcia/gin-template-monolith/internal/server"
+	"github.com/teo-garcia/gin-template-monolith/internal/shared/httpx"
 	"github.com/teo-garcia/gin-template-monolith/internal/shared/metrics"
 	"github.com/teo-garcia/gin-template-monolith/internal/shared/middleware"
 )
@@ -27,7 +29,7 @@ func testConfig() config.Config {
 		Env: "test", Name: "Gin Monolith Template", Port: 3000,
 		APIPrefix: "/api/v1", Version: "1",
 		ShutdownTimeout: 10 * time.Second, RequestTimeout: 30 * time.Second,
-		DocsEnabled: true, OpenAPIServer: "http://localhost:3000",
+		DocsEnabled: true,
 	}
 	cfg.CORS = config.CORS{Enabled: true, Origins: []string{"http://localhost:3000"}}
 	// The portfolio test default is a high limit so unrelated tests are never
@@ -536,7 +538,10 @@ func TestOpenAPIDocumentsTheEnvelopeNotTheBarePayload(t *testing.T) {
 	}
 
 	var doc struct {
-		OpenAPI    string `json:"openapi"`
+		OpenAPI string `json:"openapi"`
+		Servers []struct {
+			URL string `json:"url"`
+		} `json:"servers"`
 		Components struct {
 			Schemas map[string]any `json:"schemas"`
 		} `json:"components"`
@@ -548,6 +553,9 @@ func TestOpenAPIDocumentsTheEnvelopeNotTheBarePayload(t *testing.T) {
 
 	if !strings.HasPrefix(doc.OpenAPI, "3.") {
 		t.Errorf("openapi = %q, want a 3.x document", doc.OpenAPI)
+	}
+	if len(doc.Servers) != 1 || doc.Servers[0].URL != "/" {
+		t.Errorf("servers = %v, want a single same-origin server", doc.Servers)
 	}
 	for _, schema := range []string{"SuccessEnvelope", "ErrorEnvelope", "Task", "PaginatedTasks"} {
 		if _, ok := doc.Components.Schemas[schema]; !ok {
@@ -572,7 +580,8 @@ func TestOpenAPIDocumentsTheEnvelopeNotTheBarePayload(t *testing.T) {
 func TestDocsPageIsServed(t *testing.T) {
 	t.Parallel()
 
-	rec := do(t, newTestServer(t), http.MethodGet, "/docs", "")
+	handler := newTestServer(t)
+	rec := do(t, handler, http.MethodGet, "/docs", "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -583,6 +592,26 @@ func TestDocsPageIsServed(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "/openapi.json") {
 		t.Error("the docs page does not reference the spec it renders")
 	}
+	if !strings.Contains(rec.Body.String(), "validatorUrl: null") {
+		t.Error("expected Swagger UI to have the external validator disabled")
+	}
+	for _, path := range docsAssetPaths {
+		if !strings.Contains(rec.Body.String(), path) {
+			t.Errorf("the docs page does not reference %s", path)
+		}
+		asset := do(t, handler, http.MethodGet, path, "")
+		if asset.Code != http.StatusOK || asset.Body.Len() == 0 {
+			t.Errorf("%s: status = %d, body length = %d", path, asset.Code, asset.Body.Len())
+		}
+	}
+}
+
+var docsAssetPaths = []string{
+	"/docs/favicon-16x16.png",
+	"/docs/favicon-32x32.png",
+	"/docs/swagger-ui-bundle.js",
+	"/docs/swagger-ui-standalone-preset.js",
+	"/docs/swagger-ui.css",
 }
 
 func TestDocsAreDisabledByConfig(t *testing.T) {
@@ -595,10 +624,92 @@ func TestDocsAreDisabledByConfig(t *testing.T) {
 		TaskRepository: newMemoryRepository(),
 	})
 
-	for _, path := range []string{"/docs", "/openapi.json"} {
+	for _, path := range append([]string{"/docs", "/openapi.json"}, docsAssetPaths...) {
 		if rec := do(t, handler, http.MethodGet, path, ""); rec.Code != http.StatusNotFound {
 			t.Errorf("%s status = %d, want 404 when DOCS_ENABLED is false", path, rec.Code)
 		}
+	}
+}
+
+func TestDocsHonorOpenAPIServerOverride(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig()
+	cfg.App.OpenAPIServer = "https://tasks.example.com:8443/gateway"
+	handler := server.New(cfg, server.Dependencies{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+
+	spec := do(t, handler, http.MethodGet, "/openapi.json", "")
+	if !strings.Contains(spec.Body.String(), cfg.App.OpenAPIServer) {
+		t.Error("OpenAPI does not include the configured API server")
+	}
+	page := do(t, handler, http.MethodGet, "/docs", "")
+	if csp := page.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'self' https://tasks.example.com:8443;") {
+		t.Errorf("docs Content-Security-Policy does not allow the configured API origin: %q", csp)
+	}
+}
+
+func TestCreateTaskOpenAPIExamplesMatchResponses(t *testing.T) {
+	t.Parallel()
+
+	type content struct {
+		Content map[string]struct {
+			Example json.RawMessage `json:"example"`
+		} `json:"content"`
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Post struct {
+				RequestBody content            `json:"requestBody"`
+				Responses   map[string]content `json:"responses"`
+			} `json:"post"`
+		} `json:"paths"`
+	}
+
+	const path = "/api/v1/tasks"
+	const mime = "application/json"
+	handler := newTestServer(t)
+	spec := do(t, handler, http.MethodGet, "/openapi.json", "")
+	if err := json.Unmarshal(spec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	post := doc.Paths[path].Post
+	created := do(t, handler, http.MethodPost, path, string(post.RequestBody.Content[mime].Example))
+	if created.Code != http.StatusCreated {
+		t.Fatalf("request example returned %d: %s", created.Code, created.Body.String())
+	}
+	var expected, actual httpx.SuccessEnvelope
+	if err := json.Unmarshal(post.Responses["201"].Content[mime].Example, &expected); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &actual); err != nil {
+		t.Fatal(err)
+	}
+	wantTask, wantOK := expected.Data.(map[string]any)
+	gotTask, gotOK := actual.Data.(map[string]any)
+	if !wantOK || !gotOK {
+		t.Fatal("expected task data in the example and live envelopes")
+	}
+	for _, field := range []string{"title", "description", "status", "priority"} {
+		if wantTask[field] != gotTask[field] {
+			t.Errorf("example %s = %v, live = %v", field, wantTask[field], gotTask[field])
+		}
+	}
+	if !expected.Success || expected.StatusCode != actual.StatusCode || expected.Method != actual.Method || expected.Path != actual.Path {
+		t.Errorf("201 example does not match live envelope: %+v", expected)
+	}
+
+	rejected := do(t, handler, http.MethodPost, path, `{"title":"   "}`)
+	var expectedError, actualError httpx.ErrorEnvelope
+	if err := json.Unmarshal(post.Responses["422"].Content[mime].Example, &expectedError); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rejected.Body.Bytes(), &actualError); err != nil {
+		t.Fatal(err)
+	}
+	expectedError.Timestamp = actualError.Timestamp
+	expectedError.Meta = actualError.Meta
+	if rejected.Code != http.StatusUnprocessableEntity || !reflect.DeepEqual(expectedError, actualError) {
+		t.Errorf("422 example = %+v, live = %+v", expectedError, actualError)
 	}
 }
 

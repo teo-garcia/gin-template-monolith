@@ -8,8 +8,13 @@
 package openapi
 
 import (
+	"cmp"
+	"net/http"
+	"time"
+
 	"github.com/teo-garcia/gin-template-monolith/internal/config"
 	"github.com/teo-garcia/gin-template-monolith/internal/modules/tasks"
+	"github.com/teo-garcia/gin-template-monolith/internal/shared/httpx"
 )
 
 // Document is the root OpenAPI object.
@@ -58,7 +63,7 @@ func Build(cfg config.Config) Document {
 				"portfolio success envelope and every 4xx/5xx body in the error envelope.",
 			Version: cfg.App.Version,
 		},
-		Servers: []Server{{URL: cfg.App.OpenAPIServer, Description: cfg.App.Env}},
+		Servers: []Server{{URL: cmp.Or(cfg.App.OpenAPIServer, "/"), Description: cfg.App.Env}},
 		Tags: []Tag{
 			{Name: "Tasks", Description: "Task CRUD with pagination and soft delete"},
 			{Name: "System", Description: "Health, metrics, and service info"},
@@ -68,7 +73,7 @@ func Build(cfg config.Config) Document {
 			"/health":              healthPath("Aggregate health", "Reports every dependency."),
 			"/health/live":         livePath(),
 			"/health/ready":        healthPath("Readiness", "Reports whether the service can serve traffic."),
-			prefix + "/tasks":      tasksCollectionPath(),
+			prefix + "/tasks":      tasksCollectionPath(prefix+"/tasks", cfg.App.Version),
 			prefix + "/tasks/{id}": taskItemPath(),
 		},
 		Components: Components{Schemas: schemas()},
@@ -120,7 +125,7 @@ func healthPath(summary, description string) map[string]any {
 	}
 }
 
-func tasksCollectionPath() map[string]any {
+func tasksCollectionPath(path, version string) map[string]any {
 	return map[string]any{
 		"get": map[string]any{
 			"tags":        []string{"Tasks"},
@@ -147,17 +152,51 @@ func tasksCollectionPath() map[string]any {
 				"429": errorResponse("Rate limit exceeded"),
 			},
 		},
-		"post": map[string]any{
-			"tags":        []string{"Tasks"},
-			"summary":     "Create a task",
-			"operationId": "createTask",
-			"requestBody": requestBody(ref("CreateTaskRequest")),
-			"responses": map[string]any{
-				"201": envelopedResponse("Task created", ref("Task")),
-				"400": errorResponse("Malformed request body"),
-				"422": errorResponse("Validation failed"),
-				"429": errorResponse("Rate limit exceeded"),
+		"post": createTaskOperation(path, version),
+	}
+}
+
+func createTaskOperation(path, version string) map[string]any {
+	const title, description, priority = "Plan the release", "Review the checklist", 3
+	createdAt := time.Date(2026, time.January, 15, 10, 30, 0, 0, time.UTC)
+	request := tasks.CreateInput{
+		Title: title, Description: new(description), Priority: new(priority), Status: new(tasks.StatusPending),
+	}
+	created := httpx.SuccessEnvelope{
+		Success: true, StatusCode: http.StatusCreated, Timestamp: createdAt.Format(time.RFC3339),
+		Path: path, Method: http.MethodPost,
+		Data: tasks.Task{
+			ID: "8c21cc87-64f4-4bf7-8400-8eaef24a35a5", Title: title, Description: request.Description,
+			Priority: priority, Status: tasks.StatusPending, CreatedAt: createdAt, UpdatedAt: createdAt,
+		},
+		Meta: httpx.SuccessMeta{RequestID: "ed70bb56-04f3-48c5-931b-1e71bdc8a6b2", Version: version, Duration: 5},
+	}
+	invalid := httpx.ErrorEnvelope{
+		StatusCode: http.StatusUnprocessableEntity, Timestamp: createdAt.Format(time.RFC3339),
+		Path: path, Method: http.MethodPost, Message: "Validation failed", Error: httpx.ErrValidation,
+		Errors: map[string][]string{"title": {"must not be blank"}},
+		Meta:   httpx.ErrorMeta{RequestID: "3d6a3a4d-ef64-468d-a815-29f23cd41add"},
+	}
+
+	return map[string]any{
+		"tags":        []string{"Tasks"},
+		"summary":     "Create a task",
+		"operationId": "createTask",
+		"requestBody": map[string]any{
+			"required": true,
+			"content":  jsonContent(ref("CreateTaskRequest"), request),
+		},
+		"responses": map[string]any{
+			"201": map[string]any{
+				"description": "Task created",
+				"content":     jsonContent(envelopeSchema(ref("Task")), created),
 			},
+			"400": errorResponse("Malformed request body"),
+			"422": map[string]any{
+				"description": "Validation failed",
+				"content":     jsonContent(ref("ErrorEnvelope"), invalid),
+			},
+			"429": errorResponse("Rate limit exceeded"),
 		},
 	}
 }
@@ -210,7 +249,11 @@ func taskItemPath() map[string]any {
 // narrowed to the given schema. This is the allOf wrapper that keeps the spec
 // honest about what clients actually receive.
 func envelopedResponse(description string, dataSchema map[string]any) map[string]any {
-	return jsonResponse(description, map[string]any{
+	return jsonResponse(description, envelopeSchema(dataSchema))
+}
+
+func envelopeSchema(dataSchema map[string]any) map[string]any {
+	return map[string]any{
 		"allOf": []any{
 			ref("SuccessEnvelope"),
 			map[string]any{
@@ -220,7 +263,7 @@ func envelopedResponse(description string, dataSchema map[string]any) map[string
 				"properties": map[string]any{"data": dataSchema},
 			},
 		},
-	})
+	}
 }
 
 func errorResponse(description string) map[string]any {
@@ -230,19 +273,23 @@ func errorResponse(description string) map[string]any {
 func jsonResponse(description string, schema map[string]any) map[string]any {
 	return map[string]any{
 		"description": description,
-		"content": map[string]any{
-			"application/json": map[string]any{"schema": schema},
-		},
+		"content":     jsonContent(schema, nil),
 	}
 }
 
 func requestBody(schema map[string]any) map[string]any {
 	return map[string]any{
 		"required": true,
-		"content": map[string]any{
-			"application/json": map[string]any{"schema": schema},
-		},
+		"content":  jsonContent(schema, nil),
 	}
+}
+
+func jsonContent(schema map[string]any, example any) map[string]any {
+	media := map[string]any{"schema": schema}
+	if example != nil {
+		media["example"] = example
+	}
+	return map[string]any{"application/json": media}
 }
 
 func queryParam(name, description string, schema map[string]any) map[string]any {

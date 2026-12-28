@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +153,39 @@ func TestLoadReadsTheEnvironment(t *testing.T) {
 	// Defaults fill in for anything unset.
 	if cfg.App.APIPrefix != "/api/v1" {
 		t.Errorf("API_PREFIX = %q, want the default /api/v1", cfg.App.APIPrefix)
+	}
+}
+
+func TestLoadDocsDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/db")
+	t.Setenv("DOCS_ENABLED", "false")
+	if err := os.Unsetenv("DOCS_ENABLED"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		env, override string
+		want          bool
+	}{
+		{"development", "", true},
+		{"production", "", false},
+		{"development", "false", false},
+		{"production", "true", true},
+	} {
+		t.Run(tc.env+"/"+tc.override, func(t *testing.T) {
+			t.Setenv("APP_ENV", tc.env)
+			if tc.override != "" {
+				t.Setenv("DOCS_ENABLED", tc.override)
+			}
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.App.DocsEnabled != tc.want {
+				t.Errorf("DocsEnabled = %t, want %t", cfg.App.DocsEnabled, tc.want)
+			}
+		})
 	}
 }
 
