@@ -73,7 +73,7 @@ func New(cfg config.Config, deps Dependencies) *gin.Engine {
 	}
 	engine.Use(middleware.Logger(logger))
 	engine.Use(middleware.Recovery())
-	engine.Use(middleware.SecurityHeaders())
+	engine.Use(middleware.SecurityHeaders(cfg))
 	engine.Use(middleware.CORS(cfg))
 
 	if deps.Metrics != nil && cfg.Metrics.Enabled {
@@ -127,9 +127,7 @@ func registerSystemRoutes(engine *gin.Engine, cfg config.Config, deps Dependenci
 		engine.GET("/openapi.json", func(c *gin.Context) {
 			c.JSON(http.StatusOK, spec)
 		})
-		engine.GET("/docs", func(c *gin.Context) {
-			c.Data(http.StatusOK, "text/html; charset=utf-8", docsHTML)
-		})
+		registerDocsUI(engine, cfg.App.Name)
 	}
 }
 

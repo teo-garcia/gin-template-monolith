@@ -19,7 +19,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -p=1 -trimpath -ldflags="-s -w" -o /out/ap
     CGO_ENABLED=0 GOOS=linux go build -p=1 -trimpath -ldflags="-s -w" -o /out/seed ./cmd/seed
 
 FROM alpine:3.24 AS production
-RUN apk add --no-cache ca-certificates dumb-init wget && \
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates dumb-init wget && \
     addgroup -g 1001 -S app && \
     adduser -S app -u 1001 -G app
 
@@ -27,7 +27,7 @@ WORKDIR /app
 COPY --from=builder --chown=app:app /out/api /out/migrate /out/seed ./
 
 USER app
-ENV PORT=3000
+ENV PORT=3000 DOCS_ENABLED=false
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \

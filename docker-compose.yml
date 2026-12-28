@@ -58,6 +58,7 @@ services:
     command: ["/app/migrate", "up"]
     environment:
       APP_ENV: development
+      OTEL_SERVICE_NAME:
       DATABASE_URL: postgres://${DATABASE_USER:-postgres}:${DATABASE_PASSWORD:-postgres}@db:5432/${DATABASE_NAME:-gin_monolith}?sslmode=disable
     depends_on:
       db:
@@ -73,8 +74,11 @@ services:
     restart: unless-stopped
     environment:
       APP_ENV: development
+      APP_NAME:
       PORT: ${PORT:-3000}
       API_PREFIX: ${API_PREFIX:-/api/v1}
+      DOCS_ENABLED:
+      OPENAPI_SERVER_URL:
       DATABASE_URL: postgres://${DATABASE_USER:-postgres}:${DATABASE_PASSWORD:-postgres}@db:5432/${DATABASE_NAME:-gin_monolith}?sslmode=disable
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -86,6 +90,7 @@ services:
       THROTTLE_LIMIT: ${THROTTLE_LIMIT:-100}
       METRICS_ENABLED: ${METRICS_ENABLED:-true}
       OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_SERVICE_NAME:
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://otel-collector:4318/v1/traces}
     ports:
       - "${PORT:-3000}:${PORT:-3000}"
@@ -100,7 +105,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:${PORT:-3000}/health/live | grep -q ok || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${PORT}/health/live | grep -q ok || exit 1"]
       interval: 30s
       timeout: 3s
       retries: 3
